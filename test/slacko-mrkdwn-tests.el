@@ -20,7 +20,45 @@
 ;;; Code:
 
 (require 'buttercup)
+(require 'test-check)
 (require 'slacko-mrkdwn)
+
+(defconst slacko-mrkdwn-tests--word
+  (gen/elements '("a" "cd" "/src" "5" "min," "x~y" "a~b~c"))
+  "Words whose tildes sit between letters.")
+
+(defconst slacko-mrkdwn-tests--no-closer-text
+  (gen/fmap (lambda (tokens)
+              (string-trim-left
+               (mapconcat (lambda (parts) (mapconcat #'identity parts "")) tokens "")))
+            (gen/list (gen/tuple (gen/elements '(" " "\t" "\n"))
+                                 (gen/elements '("" "~"))
+                                 (gen/elements '("" "a" "5" "/src" "(x)" "x," "$5" "..."
+                                                 "x~y" "a~b~c")))))
+  "Text whose tildes follow whitespace or a line start, or sit inside a word.")
+
+(defconst slacko-mrkdwn-tests--prose
+  (gen/elements '("" "run " " now" "see" ", " "(" ")" "\n"))
+  "Text without markup.")
+
+(defconst slacko-mrkdwn-tests--code
+  (gen/fmap #'concat (gen/vector (gen/elements "a1 ~/.-*_\\") 1 12))
+  "Content of inline code, with tildes anywhere in it.")
+
+(defconst slacko-mrkdwn-tests--struck
+  (gen/fmap (lambda (parts) (string-join (cons (aref parts 0) (aref parts 1)) " "))
+            (gen/tuple slacko-mrkdwn-tests--word
+                       (gen/list (gen/fmap (lambda (parts) (mapconcat #'identity parts ""))
+                                           (gen/tuple (gen/elements '("" "~"))
+                                                      slacko-mrkdwn-tests--word)))))
+  "Text that fits between two tildes and holds no tilde that closes them.")
+
+(defun slacko-mrkdwn-tests--marked (mark lead spans last trail)
+  "LEAD, each text of SPANS and LAST between two MARKs, then TRAIL.
+A span is a vector of its text and the separator after it."
+  (concat lead
+          (mapconcat (lambda (span) (concat mark (aref span 0) mark (aref span 1))) spans "")
+          mark last mark trail))
 
 (describe "slacko-mrkdwn--convert-code-blocks"
   (it "converts multiline code block with language"
@@ -136,7 +174,53 @@
 
   (it "handles text without strikethrough"
     (expect (slacko-mrkdwn--convert-strikethrough "regular text")
-            :to-equal "regular text")))
+            :to-equal "regular text"))
+
+  (it "strikes nothing between tildes glued to words"
+    (expect (slacko-mrkdwn--convert-strikethrough "x~y~z")
+            :to-equal "x~y~z"))
+
+  (it "strikes nothing between tildes that face a space"
+    (expect (slacko-mrkdwn--convert-strikethrough "~ spaced ~")
+            :to-equal "~ spaced ~"))
+
+  (it "does not open on a tilde glued to a word"
+    (expect (slacko-mrkdwn--convert-strikethrough "x~y~ z")
+            :to-equal "x~y~ z"))
+
+  (it "keeps a run of tildes"
+    (expect (slacko-mrkdwn--convert-strikethrough "notes\n~~~~~~\n~done~")
+            :to-equal "notes\n~~~~~~\n+done+"))
+
+  (it "strikes the same whatever buffer is current"
+    (with-temp-buffer
+      (text-mode)
+      (expect (slacko-mrkdwn--convert-strikethrough "'~a~' and ~b~")
+              :to-equal "'+a+' and +b+")))
+
+  (it "does not close on a tilde that follows a space"
+    (expect (slacko-mrkdwn--convert-strikethrough "~cd ~/src~ ok")
+            :to-equal "+cd ~/src+ ok"))
+
+  (it "strikes between punctuation and at line ends"
+    (expect (slacko-mrkdwn--convert-strikethrough "(~a~), *~b~*.\n~c~")
+            :to-equal "(+a+), *+b+*.\n+c+"))
+
+  (it "strikes nothing inside inline code"
+    (expect (slacko-mrkdwn--convert-strikethrough "`a ~b~ c` ~d~")
+            :to-equal "`a ~b~ c` +d+"))
+
+  (it "does not close on a tilde inside inline code"
+    (expect (slacko-mrkdwn--convert-strikethrough "~a `b~ c` d~")
+            :to-equal "+a `b~ c` d+"))
+
+  (it "strikes nothing inside Slack's <...> markup"
+    (expect (slacko-mrkdwn--convert-strikethrough "<https://x.com/~a~|~b~> ~c~")
+            :to-equal "<https://x.com/~a~|~b~> +c+"))
+
+  (it "keeps backslashes of inline code"
+    (expect (slacko-mrkdwn--convert-strikethrough "`C:\\dir ~x` ~a~")
+            :to-equal "`C:\\dir ~x` +a+")))
 
 (describe "slacko-mrkdwn--convert-blockquotes"
   (it "converts single blockquote line"
@@ -263,7 +347,79 @@
   (it "decodes entities inside code blocks"
     (let ((result (slacko-mrkdwn-to-org "```\nif (a &lt; b &amp;&amp; b &gt; c) {}\n```")))
       (expect result :to-match "#\\+begin_src")
-      (expect result :to-match "if (a < b && b > c) {}"))))
+      (expect result :to-match "if (a < b && b > c) {}")))
+
+  (it "puts a code block back as it was, case and backslashes included"
+    (expect (slacko-mrkdwn-to-org "Run:\n```\nprintf(\"%s\\n\", Name)\n```")
+            :to-equal "Run:\n#+begin_src text\nprintf(\"%s\\n\", Name)\n#+end_src"))
+
+  (describe "reads tildes the way Slack does"
+    (it "keeps the tildes of home paths"
+      (expect (slacko-mrkdwn-to-org "cd ~/src then ~/bin")
+              :to-equal "cd ~/src then ~/bin"))
+
+    (it "keeps the tildes of approximations"
+      (expect (slacko-mrkdwn-to-org "about ~5 min, maybe ~10")
+              :to-equal "about ~5 min, maybe ~10"))
+
+    (it "keeps tildes inside a word"
+      (expect (slacko-mrkdwn-to-org "x~y~z")
+              :to-equal "x~y~z"))
+
+    (it "keeps tildes that face a space"
+      (expect (slacko-mrkdwn-to-org "~ spaced ~")
+              :to-equal "~ spaced ~"))
+
+    (it "keeps the tildes of inline code"
+      (expect (slacko-mrkdwn-to-org "run `cp ~/a ~/b` now")
+              :to-equal "run ~cp ~/a ~/b~ now"))
+
+    (it "keeps the tildes of a link"
+      (expect (slacko-mrkdwn-to-org "see <https://example.com/~user/|home> and ~/x~")
+              :to-equal "see [[https://example.com/~user/][home]] and +/x+"))
+
+    (it "strikes a word through"
+      (expect (slacko-mrkdwn-to-org "a ~struck~ word")
+              :to-equal "a +struck+ word"))
+
+    (it "strikes two spans of one line through"
+      (expect (slacko-mrkdwn-to-org "~a~ and ~b~")
+              :to-equal "+a+ and +b+"))
+
+    (it "does not pair the tildes of two inline code spans"
+      (expect (slacko-mrkdwn-to-org "`~``~`")
+              :to-equal "~~~~~~"))
+
+    (it "does not close on a tilde that follows a space"
+      (expect (slacko-mrkdwn-to-org "~a ~a~")
+              :to-equal "+a ~a+"))
+
+    (it "keeps text in which no tilde can close a strike-through"
+      (tc/checking "no closing tilde" 100 [text slacko-mrkdwn-tests--no-closer-text]
+        (expect (slacko-mrkdwn-to-org text) :to-equal text)))
+
+    (it "keeps the content of inline code as it is"
+      (tc/checking "inline code" 100 [spans (gen/list (gen/tuple slacko-mrkdwn-tests--prose
+                                                                 slacko-mrkdwn-tests--code))
+                                      tail slacko-mrkdwn-tests--prose]
+        (expect (slacko-mrkdwn-to-org
+                 (concat (mapconcat (lambda (span) (format "%s`%s`" (aref span 0) (aref span 1)))
+                                    spans "")
+                         tail))
+                :to-equal
+                (concat (mapconcat (lambda (span) (format "%s~%s~" (aref span 0) (aref span 1)))
+                                   spans "")
+                        tail))))
+
+    (it "strikes through what sits between tildes at word boundaries"
+      (tc/checking "struck" 100 [lead (gen/elements '("" "see " "a (" "x\n" "*" "_"))
+                                 spans (gen/list
+                                        (gen/tuple slacko-mrkdwn-tests--struck
+                                                   (gen/elements '(" " " and " ", " ") (" "\n"))))
+                                 last slacko-mrkdwn-tests--struck
+                                 trail (gen/elements '("" " now" ")" ", ok" ".\nnext" "*" "_"))]
+        (expect (slacko-mrkdwn-to-org (slacko-mrkdwn-tests--marked "~" lead spans last trail))
+                :to-equal (slacko-mrkdwn-tests--marked "+" lead spans last trail))))))
 
 (describe "slacko-mrkdwn-from-org"
   (it "turns org emphasis into Slack's"
@@ -322,5 +478,6 @@
 
 ;; Local Variables:
 ;; package-lint-main-file: "slacko.el"
+;; read-symbol-shorthands: (("gen/" . "test-check-gen-") ("tc/" . "test-check-"))
 ;; End:
 ;;; slacko-mrkdwn-tests.el ends here

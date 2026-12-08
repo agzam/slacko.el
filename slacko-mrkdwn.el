@@ -113,13 +113,24 @@ Converts both <url|text> and bare <url> formats."
     (buffer-string)))
 
 (defun slacko-mrkdwn--convert-strikethrough (text)
-  "Convert Slack strikethrough (~text~) to org strikethrough (+text+) in TEXT."
-  (with-temp-buffer
-    (insert text)
-    (goto-char (point-min))
-    (while (re-search-forward "~\\([^~\n]+\\)~" nil t)
-      (replace-match "+\\1+" t))
-    (buffer-string)))
+  "Convert Slack strikethrough (~text~) to org strikethrough (+text+) in TEXT.
+As in Slack, the tildes are not glued to a word, and the text between them
+starts with neither a space nor a tilde and ends with a non-space.  Tildes
+of inline code and of Slack's <...> markup strike nothing through."
+  ;; Slack sends every & as &amp;, so a &#126; in TEXT can only be a tilde
+  ;; hidden here.  The standard syntax table fixes what \B takes for a
+  ;; word, whatever buffer is current.
+  (with-syntax-table (standard-syntax-table)
+    (let* ((hidden (replace-regexp-in-string
+                    "`[^`\n]+`\\|<[^<>\n]+>"
+                    (lambda (span) (string-replace "~" "&#126;" span))
+                    text t t))
+           (struck (replace-regexp-in-string
+                    (rx (or bos (not word-boundary)) "~"
+                        (group (not (in space "~")) (?? (*? nonl) (not space)))
+                        "~" (or eos (not word-boundary)))
+                    "+\\1+" hidden t)))
+      (string-replace "&#126;" "~" struck))))
 
 (defun slacko-mrkdwn--convert-blockquotes (text)
   "Convert Slack blockquotes to `org-mode' quote lines in TEXT.
@@ -171,14 +182,16 @@ Not yet implemented:
                  placeholder))
              text-with-placeholders))
 
+      ;; Convert strikethrough ~text~ -> +text+ while links are still
+      ;; Slack's <...> markup and inline code still uses backticks, so it
+      ;; can tell their tildes apart; inline code turns into ~code~ later
+      (setq text-with-placeholders (slacko-mrkdwn--convert-strikethrough text-with-placeholders))
+
       ;; Process links (now code blocks are protected)
       (setq text-with-placeholders (slacko-mrkdwn--convert-links text-with-placeholders))
 
       ;; Convert blockquotes (before restoring code blocks)
       (setq text-with-placeholders (slacko-mrkdwn--convert-blockquotes text-with-placeholders))
-
-      ;; Convert strikethrough ~text~ -> +text+ (before inline code, which also uses ~)
-      (setq text-with-placeholders (slacko-mrkdwn--convert-strikethrough text-with-placeholders))
 
       ;; Restore and convert code blocks
       (dolist (pair protected-blocks)
