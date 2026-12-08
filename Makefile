@@ -47,6 +47,8 @@ define DEPS_SCRIPT
     (package-install pkg)))
 (unless (package-installed-p 'test-check)
   (package-vc-install "https://github.com/agzam/test-check.el"))
+(unless (package-installed-p 'spec)
+  (package-vc-install "https://github.com/agzam/spec.el"))
 (unless (package-installed-p 'mutante)
   (package-vc-install "https://github.com/agzam/mutante.el")))
 endef

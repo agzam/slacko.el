@@ -318,8 +318,7 @@ If APPEND is non-nil, append to existing results."
             (let ((inhibit-read-only t))
               (goto-char (point-max))
               (dolist (match matches)
-                (push (slacko--render-match match) pending))
-              (indent-region (point-min) (point-max)))
+                (push (slacko--render-match match) pending)))
 
             (setq slacko--current-page page
                   slacko--total-pages pages)

@@ -16,7 +16,32 @@
 ;;; Code:
 
 (require 'buttercup)
+(require 'cl-lib)
+(require 'test-check)
 (require 'slacko-consult)
+
+;; Vertico is not installed for the tests; its count is let-bound here
+(defvar vertico-count)
+(defvar embark-general-map)
+
+(defconst slacko-consult-tests--markup
+  '(("hi" . "hi")
+    ("<@U026NQLSBLH>" . "@alice")
+    ("<@W012A3CDE|grid.user>" . "@grid.user")
+    ("<@UAB12>" . "@bo")
+    ("<@UZZZ99>" . "@UZZZ99")
+    ("<#C024BE7LR|general>" . "#general")
+    ("<#C024BE7LR>" . "#C024BE7LR")
+    ("<#G0ABCDEF|>" . "#G0ABCDEF")
+    ("<!here>" . "@here")
+    ("<!subteam^S0ABC>" . "@subteam")
+    ("<!subteam^S0ABC|@platform>" . "@platform")
+    ("<https://x.com/A|the docs>" . "the docs")
+    ("<https://x.com/B>" . "https://x.com/B")
+    ("a &amp; b" . "a & b")
+    ("&lt;tag&gt;" . "<tag>"))
+  "Markup Slack writes into a message, and what a candidate shows of it.
+Names of U026NQLSBLH and UAB12 are cached as alice and bo.")
 
 (defun slacko-consult-tests--match (&rest overrides)
   "A search result, with OVERRIDES layered over the usual fields.
@@ -50,15 +75,6 @@ test's message."
     (expect (commandp 'slacko-search) :to-be-truthy)))
 
 (describe "slacko-consult--plain-text"
-  (it "resolves a mention from the name Slack sent with it"
-    (expect (slacko-consult--plain-text "hi <@U123|alice> there" "team.slack.com")
-            :to-equal "hi @alice there"))
-
-  (it "resolves a mention from what the renderer cached"
-    (spy-on 'slacko-render-cached-user :and-return-value "bob")
-    (expect (slacko-consult--plain-text "hi <@U123>" "team.slack.com")
-            :to-equal "hi @bob"))
-
   (it "leaves an unknown mention as its id rather than asking Slack"
     (spy-on 'slacko-render-cached-user :and-return-value nil)
     (spy-on 'slacko-creds-api-request)
@@ -66,37 +82,42 @@ test's message."
             :to-equal "hi @U123")
     (expect 'slacko-creds-api-request :not :to-have-been-called))
 
-  (it "names channels"
-    (expect (slacko-consult--plain-text "see <#C1|dev> and <#C2>" "team.slack.com")
-            :to-equal "see #dev and #C2"))
-
-  (it "plainens broadcasts"
-    (expect (slacko-consult--plain-text "<!here> ship it" "team.slack.com")
-            :to-equal "@here ship it")
-    (expect (slacko-consult--plain-text "<!subteam^S1|@platform> ping" "team.slack.com")
-            :to-equal "@platform ping"))
-
-  (it "keeps the label of a link, or the URL when it has none"
-    (expect (slacko-consult--plain-text "<https://x.com|the docs>" "team.slack.com")
-            :to-equal "the docs")
-    (expect (slacko-consult--plain-text "<https://x.com>" "team.slack.com")
-            :to-equal "https://x.com"))
-
   (it "keeps backslashes in message text, they are not escapes"
     (expect (slacko-consult--plain-text
              "log <https://ci|x\\y\\1z> end" "team.slack.com")
             :to-equal "log x\\y\\1z end"))
-
-  (it "decodes the entities Slack escapes"
-    (expect (slacko-consult--plain-text "a &lt;b&gt; &amp; c" "team.slack.com")
-            :to-equal "a <b> & c"))
 
   (it "folds a multi-line message onto one line"
     (expect (slacko-consult--plain-text "one\n\ntwo   three\t four" "team.slack.com")
             :to-equal "one two three four"))
 
   (it "survives a message without text"
-    (expect (slacko-consult--plain-text nil "team.slack.com") :to-equal "")))
+    (expect (slacko-consult--plain-text nil "team.slack.com") :to-equal ""))
+
+  (it "keeps the letter case of a name that replaces an all-caps id"
+    (let ((slacko-render--user-cache (make-hash-table :test 'equal)))
+      (slacko-render-cache-user "team.slack.com" "U026NQLSBLH" "alice")
+      (expect (slacko-consult--plain-text "hi <@U026NQLSBLH> in <#C024BE7LR|general>"
+                                          "team.slack.com")
+              :to-equal "hi @alice in #general")))
+
+  (it "keeps the letter case of a link's label"
+    ;; upcasing changes a titlecase digraph such as ǅ, which counts as upper case
+    (expect (slacko-consult--plain-text "<HTTPS://X.COM|ǅǅ>" "team.slack.com")
+            :to-equal "ǅǅ"))
+
+  (it "reads a group mention that comes without its handle"
+    (expect (slacko-consult--plain-text "<!subteam^S1> ping" "team.slack.com")
+            :to-equal "@subteam ping"))
+
+  (it "shows every piece of Slack's markup as plain words"
+    (let ((slacko-render--user-cache (make-hash-table :test 'equal)))
+      (slacko-render-cache-user "team.slack.com" "U026NQLSBLH" "alice")
+      (slacko-render-cache-user "team.slack.com" "UAB12" "bo")
+      (tc/checking "markup" 100
+          [pieces (gen/not-empty (gen/list (gen/elements slacko-consult-tests--markup)))]
+        (expect (slacko-consult--plain-text (mapconcat #'car pieces " ") "team.slack.com")
+                :to-equal (mapconcat #'cdr pieces " "))))))
 
 (describe "slacko-consult--annotation"
   (it "indents the message under the candidate"
@@ -119,7 +140,19 @@ test's message."
 
   (it "returns nil for a message with no text"
     (let ((slacko-consult-text-lines 2))
-      (expect (slacko-consult--annotation "   ") :to-be nil))))
+      (expect (slacko-consult--annotation "   ") :to-be nil)))
+
+  (it "wraps the message onto the lines it may take"
+    (let ((slacko-consult-text-lines 2)
+          (slacko-consult-text-width 20))
+      (expect (slacko-consult--annotation "one two three four five six seven")
+              :to-equal "  one two three four\n  five six seven")))
+
+  (it "says when there is more than the lines it may take"
+    (let ((slacko-consult-text-lines 1)
+          (slacko-consult-text-width 20))
+      (expect (slacko-consult--annotation "one two three four five six")
+              :to-equal "  one two three four…"))))
 
 (defun slacko-consult-tests--dm-match (partner author &optional username)
   "A direct message result from a conversation with PARTNER, written by AUTHOR.
@@ -195,7 +228,13 @@ USERNAME is what Slack calls the author."
     (let ((slacko-render--user-cache (make-hash-table :test 'equal)))
       (slacko-consult--learn-names (list (slacko-consult-tests--match))
                                    "team.slack.com")
-      (expect (hash-table-count slacko-render--user-cache) :to-equal 0))))
+      (expect (hash-table-count slacko-render--user-cache) :to-equal 0)))
+
+  (it "keeps the conversation each result comes from"
+    (let ((slacko-render--channel-cache (make-hash-table :test 'equal)))
+      (slacko-consult--learn-names (list (slacko-consult-tests--match)) "team.slack.com")
+      (expect (alist-get 'name (slacko-render-cached-channel "team.slack.com" "C456"))
+              :to-equal "general"))))
 
 (describe "slacko-consult--unknown-partners"
   (it "lists each unknown person once"
@@ -217,6 +256,16 @@ USERNAME is what Slack calls the author."
               :to-be nil))))
 
 (describe "slacko-consult--with-names"
+  (it "asks nobody for a person who wrote one of the results"
+    (let ((slacko-render--user-cache (make-hash-table :test 'equal))
+          (continued nil))
+      (spy-on 'slacko-creds-api-request-async)
+      (slacko-consult--with-names
+       (list (slacko-consult-tests--dm-match "U090" "U090" "natalie.see"))
+       "team.slack.com" (lambda () (setq continued t)))
+      (expect continued :to-be t)
+      (expect 'slacko-creds-api-request-async :not :to-have-been-called)))
+
   (it "continues at once when every conversation has a name"
     (let ((slacko-render--user-cache (make-hash-table :test 'equal))
           (continued nil))
@@ -297,7 +346,47 @@ USERNAME is what Slack calls the author."
   (it "returns nothing for a candidate that carries no message"
     (expect (slacko-consult--message "") :to-be nil)
     (expect (slacko-consult--message nil) :to-be nil)
-    (expect (slacko-consult--annotate "plain") :to-equal "")))
+    (expect (slacko-consult--match "") :to-be nil)
+    (expect (slacko-consult--match nil) :to-be nil)
+    (expect (slacko-consult--annotate "plain") :to-equal ""))
+
+  (it "lays out author, conversation, time and text in columns"
+    (let ((slacko-render-timestamp-format "%s")
+          (slacko-consult-text-lines 2))
+      (let ((candidate (slacko-consult--candidate
+                        (slacko-consult-tests--match
+                         '(username . "a-very-long-author-name")
+                         '(channel . ((id . "C1") (name . "a-very-long-channel-name")
+                                      (is_channel . t)))
+                         (cons 'text (make-string 90 ?x))))))
+        (expect (substring-no-properties
+                 candidate 0 (text-property-any 0 (length candidate) 'invisible t candidate))
+                :to-equal (concat "a-very-long-autho…  #a-very-long-channe…  1738226435  "
+                                  (make-string 79 ?x) "…"))
+        (expect (slacko-consult--annotate candidate) :to-match "\\`\n  xxx"))))
+
+  (it "cuts the text at 80 as soon as there is an annotation under it"
+    (let ((slacko-consult-text-lines 1)
+          (slacko-consult-text-width 100))
+      (let ((candidate (slacko-consult--candidate
+                        (slacko-consult-tests--match (cons 'text (make-string 90 ?z))))))
+        (expect (substring-no-properties
+                 candidate 0 (text-property-any 0 (length candidate) 'invisible t candidate))
+                :to-match (concat "  " (make-string 79 ?z) "…\\'")))))
+
+  (it "pads short columns, and gives the text the full width without annotations"
+    (let ((slacko-render-timestamp-format "%s")
+          (slacko-consult-text-lines 0)
+          (slacko-consult-text-width 100))
+      (let ((candidate (slacko-consult--candidate
+                        (slacko-consult-tests--match '(username . "al") '(ts . nil)
+                                                     (cons 'text (make-string 90 ?y))))))
+        ;; columns of 18 and 20, two spaces after each, and an empty time
+        (expect (substring-no-properties
+                 candidate 0 (text-property-any 0 (length candidate) 'invisible t candidate))
+                :to-equal (concat "al" (make-string 18 ?\s) "#general" (make-string 16 ?\s)
+                                  (make-string 90 ?y)))
+        (expect (slacko-consult--annotate candidate) :to-equal "")))))
 
 (describe "slacko-consult--url"
   (it "turns the stored link back into the one Slack publishes"
@@ -323,6 +412,13 @@ USERNAME is what Slack calls the author."
                          (list (slacko-consult-tests--match)
                                (slacko-consult-tests--match
                                 '(permalink . "https://team.slack.com/archives/C456/p9"))))))
+      (expect (length (slacko-consult--dedup rows)) :to-equal 2)))
+
+  (it "keeps every message it cannot tell apart, having no link"
+    (let* ((slacko-consult--seen (make-hash-table :test 'equal))
+           (rows (mapcar #'slacko-consult--candidate
+                         (list (slacko-consult-tests--match '(permalink . nil))
+                               (slacko-consult-tests--match '(permalink . nil))))))
       (expect (length (slacko-consult--dedup rows)) :to-equal 2))))
 
 (describe "slacko-consult--next-page"
@@ -365,8 +461,9 @@ USERNAME is what Slack calls the author."
          async))
       (expect calls :to-equal 1)))
 
+  ;; `message' called through: what it returns must not pass for a page
   (it "reports what Slack refused and stops paging"
-    (spy-on 'message)
+    (spy-on 'message :and-call-through)
     (expect (slacko-consult--receive '((ok . :json-false) (error . "ratelimited"))
                                      #'ignore)
             :to-be nil)
@@ -374,9 +471,9 @@ USERNAME is what Slack calls the author."
             "Slack search failed: %s" "ratelimited"))
 
   (it "reports a request that never arrived"
-    (spy-on 'message)
+    (spy-on 'message :and-call-through)
     (expect (slacko-consult--receive nil #'ignore) :to-be nil)
-    (expect 'message :to-have-been-called)))
+    (expect 'message :to-have-been-called-with "Slack search request failed")))
 
 (describe "slacko-consult--fetch"
   (it "asks search.messages for that query and page"
@@ -460,7 +557,22 @@ USERNAME is what Slack calls the author."
     (let ((seen nil))
       (funcall (slacko-consult--source (lambda (action) (setq seen action)))
                'setup)
-      (expect seen :to-be 'setup))))
+      (expect seen :to-be 'setup)))
+
+  (it "drops the search in flight when cancelled, and passes the cancel on"
+    (let ((slacko-consult--seen (make-hash-table :test 'equal))
+          (slacko-consult--generation 0)
+          (buffer (generate-new-buffer " *slacko-consult-test-request*"))
+          (passed nil))
+      (spy-on 'slacko-consult--fetch :and-return-value buffer)
+      (let ((source (slacko-consult--source (lambda (action) (setq passed action)))))
+        (funcall source "one")
+        (puthash "seen" t slacko-consult--seen)
+        (funcall source 'cancel)
+        (expect (buffer-live-p buffer) :to-be nil)
+        (expect slacko-consult--generation :to-equal 2)
+        (expect (hash-table-count slacko-consult--seen) :to-equal 0)
+        (expect passed :to-be 'cancel)))))
 
 (describe "slacko-consult--render-buffer"
   (it "renders the messages into a slacko-search-mode buffer"
@@ -483,11 +595,117 @@ USERNAME is what Slack calls the author."
           (progn
             (spy-on 'slacko-reactions-setup)
             (with-current-buffer (slacko-consult--render-buffer
-                                  name (list (slacko-consult-tests--match))
+                                  name (list (slacko-consult-tests--match)
+                                             (slacko-consult-tests--match
+                                              '(permalink . "https://team.slack.com/archives/C456/p9")
+                                              '(reactions . (((name . "eyes") (count . 1))))))
                                   "team.slack.com" t)
               (expect (length slacko-reactions--entries) :to-equal 1)
               (expect 'slacko-reactions-setup :to-have-been-called)))
+        (kill-buffer name))))
+
+  (it "renders afresh, for the workspace, from the top"
+    (let ((slacko-render-resolve-mentions nil)
+          (name " *slacko-consult-test-render*"))
+      (unwind-protect
+          (progn
+            (slacko-consult--render-buffer name (list (slacko-consult-tests--match '(text . "old")))
+                                           "team.slack.com")
+            (with-current-buffer (slacko-consult--render-buffer
+                                  name (list (slacko-consult-tests--match '(text . "new")))
+                                  "team.slack.com")
+              (expect (buffer-string) :not :to-match "^old$")
+              (expect (buffer-string) :to-match "^new$")
+              (expect slacko-render-host :to-equal "team.slack.com")
+              (expect (point) :to-equal (point-min))))
         (kill-buffer name)))))
+
+(describe "slacko-consult--preview-buffer"
+  (it "renders the candidate's message without asking Slack for anything"
+    (let ((slacko-render--user-cache (make-hash-table :test 'equal))
+          (slacko-consult-preview-buffer-name " *slacko-consult-test-preview*"))
+      (spy-on 'slacko-creds-api-request)
+      (spy-on 'slacko-render--insert-image)
+      (unwind-protect
+          (with-current-buffer
+              (slacko-consult--preview-buffer
+               (slacko-consult--candidate
+                (slacko-consult-tests--match
+                 '(text . "ask <@U0UNKNOWN>")
+                 '(files . (((name . "a.png") (mimetype . "image/png") (url_private . "u")))))))
+            (expect (buffer-string) :to-match "ask @U0UNKNOWN")
+            (expect (buffer-string) :to-match "\\[\\[u\\]\\[a\\.png\\]\\]")
+            (expect slacko-render-host :to-equal "team.slack.com"))
+        (kill-buffer slacko-consult-preview-buffer-name))
+      (expect 'slacko-creds-api-request :not :to-have-been-called)
+      (expect 'slacko-render--insert-image :not :to-have-been-called))))
+
+(describe "slacko-consult--scale-vertico-count"
+  (it "shrinks the candidate count by the lines each candidate takes"
+    (let ((vertico-count 30)
+          (slacko-consult-text-lines 2))
+      (with-temp-buffer
+        (slacko-consult--scale-vertico-count)
+        (expect vertico-count :to-equal 10))
+      (with-temp-buffer
+        (let ((vertico-count 9))
+          (slacko-consult--scale-vertico-count)
+          (expect vertico-count :to-equal 4)))
+      (with-temp-buffer
+        (let ((slacko-consult-text-lines 1))
+          (slacko-consult--scale-vertico-count))
+        (expect vertico-count :to-equal 15))))
+
+  (it "leaves a count set for the buffer, and one without annotations, alone"
+    (let ((vertico-count 30))
+      (with-temp-buffer
+        (setq-local vertico-count 25)
+        (let ((slacko-consult-text-lines 2))
+          (slacko-consult--scale-vertico-count))
+        (expect vertico-count :to-equal 25))
+      (with-temp-buffer
+        (let ((slacko-consult-text-lines 0))
+          (slacko-consult--scale-vertico-count))
+        (expect (local-variable-p 'vertico-count) :to-be nil)))))
+
+(describe "slacko-consult--state"
+  :var (state original)
+  (before-each
+    (setq original (get-buffer-create " *slacko-consult-test-original*"))
+    (switch-to-buffer original)
+    (setq state (slacko-consult--state))
+    (funcall state 'setup nil))
+  (after-each
+    (when (buffer-live-p original) (kill-buffer original)))
+
+  (it "previews the candidate under point in the window it started from"
+    (let ((slacko-render-resolve-mentions nil)
+          (slacko-consult-preview-buffer-name " *slacko-consult-test-preview*"))
+      (funcall state 'preview (slacko-consult--candidate (slacko-consult-tests--match)))
+      (expect (buffer-name (window-buffer (selected-window)))
+              :to-equal " *slacko-consult-test-preview*")
+      (expect (with-current-buffer (window-buffer (selected-window)) (buffer-string))
+              :to-match "hello there")
+      (funcall state 'preview "no message")
+      (expect (window-buffer (selected-window)) :to-be original)))
+
+  (it "puts the original buffer back on exit, and drops the preview"
+    (let ((slacko-render-resolve-mentions nil)
+          (slacko-consult-preview-buffer-name " *slacko-consult-test-preview*"))
+      (funcall state 'preview (slacko-consult--candidate (slacko-consult-tests--match)))
+      (let ((preview (window-buffer (selected-window))))
+        (funcall state 'exit nil)
+        (expect (window-buffer (selected-window)) :to-be original)
+        (expect (buffer-live-p preview) :to-be nil))))
+
+  (it "exits cleanly when the original buffer is gone"
+    (kill-buffer original)
+    (expect (funcall state 'exit nil) :not :to-throw))
+
+  (it "opens the thread of the chosen candidate"
+    (spy-on 'slacko-consult-open-thread)
+    (funcall state 'return "chosen")
+    (expect 'slacko-consult-open-thread :to-have-been-called-with "chosen")))
 
 (describe "slacko-consult actions"
   (it "opens the thread the message belongs to"
@@ -504,18 +722,24 @@ USERNAME is what Slack calls the author."
     (expect 'slacko--open-in-slack :to-have-been-called-with
             "https://team.slack.com/archives/C456/p1738226435123456"))
 
+  ;; a kill ring of their own: an earlier copy would pass for this one
   (it "copies the link"
-    (spy-on 'message)
-    (slacko-consult-copy-url
-     (slacko-consult--candidate (slacko-consult-tests--match)))
-    (expect (current-kill 0)
-            :to-equal "https://team.slack.com/archives/C456/p1738226435123456"))
+    (let ((kill-ring nil) (kill-ring-yank-pointer nil) (interprogram-cut-function nil))
+      (spy-on 'message)
+      (slacko-consult-copy-url
+       (slacko-consult--candidate (slacko-consult-tests--match)))
+      (expect kill-ring
+              :to-equal '("https://team.slack.com/archives/C456/p1738226435123456"))
+      (expect 'message :to-have-been-called-with
+              "Copied %s" "https://team.slack.com/archives/C456/p1738226435123456")))
 
   (it "copies the text"
-    (spy-on 'message)
-    (slacko-consult-copy-text
-     (slacko-consult--candidate (slacko-consult-tests--match)))
-    (expect (current-kill 0) :to-equal "hello there"))
+    (let ((kill-ring nil) (kill-ring-yank-pointer nil) (interprogram-cut-function nil))
+      (spy-on 'message)
+      (slacko-consult-copy-text
+       (slacko-consult--candidate (slacko-consult-tests--match)))
+      (expect kill-ring :to-equal '("hello there"))
+      (expect 'message :to-have-been-called-with "Copied message text")))
 
   (it "shows one message in a slacko-search-mode buffer"
     (let ((slacko-render-resolve-mentions nil))
@@ -525,6 +749,7 @@ USERNAME is what Slack calls the author."
        (slacko-consult--candidate (slacko-consult-tests--match)))
       (let ((buffer (car (spy-calls-args-for 'pop-to-buffer 0))))
         (expect (buffer-name buffer) :to-equal slacko-search-buffer-name)
+        (expect 'slacko-reactions-setup :to-have-been-called)
         (with-current-buffer buffer
           (expect (buffer-string) :to-match "hello there")))))
 
@@ -562,7 +787,34 @@ USERNAME is what Slack calls the author."
     (spy-on 'consult--read)
     (spy-on 'slacko--default-host :and-return-value "team.slack.com")
     (slacko-consult--search)
-    (expect 'slacko-consult--embark-setup :to-have-been-called)))
+    (expect 'slacko-consult--embark-setup :to-have-been-called))
+
+  (it "asks for a message of the workspace, a match required, in Slack's order"
+    (assume (require 'consult nil t) "Consult is not installed")
+    (spy-on 'slacko-consult--embark-setup)
+    (spy-on 'consult--read)
+    (slacko-consult--search "budget" "grid-acme.enterprise.slack.com")
+    (let ((options (cdr (spy-calls-args-for 'consult--read 0))))
+      (expect (plist-get options :prompt) :to-equal "Slack grid-acme: ")
+      (expect (plist-get options :initial) :to-equal "budget")
+      (expect (plist-get options :require-match) :to-be t)
+      (expect (plist-member options :sort) :to-be-truthy)
+      (expect (plist-get options :sort) :to-be nil)
+      (expect (plist-get options :category) :to-be 'slacko-consult-result)
+      (expect (plist-get options :annotate) :to-be #'slacko-consult--annotate)
+      (expect (plist-get options :lookup) :to-be #'consult--lookup-member)
+      (expect (plist-get options :history) :to-equal '(:input slacko-consult--history))))
+
+  (it "refuses to start without Consult"
+    ;; featurep faked around the call: it does not read a let-bound `features'
+    (spy-on 'consult--read)
+    (expect (cl-letf* ((orig (symbol-function 'featurep))
+                       ((symbol-function 'featurep)
+                        (lambda (feature &rest args)
+                          (and (not (eq feature 'consult)) (apply orig feature args)))))
+              (slacko-consult--search))
+            :to-throw 'user-error)
+    (expect 'consult--read :not :to-have-been-called)))
 
 (describe "slacko-consult--embark-setup"
   (it "registers the category, its actions and its exporter"
@@ -570,13 +822,28 @@ USERNAME is what Slack calls the author."
     (let ((embark-keymap-alist nil)
           (embark-exporters-alist nil)
           (embark-default-action-overrides nil))
+      ;; the keymap is global: an earlier setup would have set its parent
+      (set-keymap-parent slacko-consult-embark-map nil)
       (slacko-consult--embark-setup)
       (expect (alist-get 'slacko-consult-result embark-keymap-alist)
               :to-be 'slacko-consult-embark-map)
       (expect (alist-get 'slacko-consult-result embark-exporters-alist)
               :to-be #'slacko-consult-embark-export)
       (expect (alist-get 'slacko-consult-result embark-default-action-overrides)
-              :to-be #'slacko-consult-open-thread))))
+              :to-be #'slacko-consult-open-thread)
+      (expect (keymap-parent slacko-consult-embark-map) :to-be embark-general-map)))
+
+  (it "does nothing, and signals nothing, where Embark is missing"
+    (let ((embark-keymap-alist nil))
+      ;; `require' as it behaves on an Emacs that never installed Embark
+      (cl-letf* ((orig (symbol-function 'require))
+                 ((symbol-function 'require)
+                  (lambda (feature &optional filename noerror)
+                    (if (eq feature 'embark)
+                        (unless noerror (signal 'file-missing '("embark")))
+                      (funcall orig feature filename noerror)))))
+        (expect (slacko-consult--embark-setup) :to-be nil))
+      (expect embark-keymap-alist :to-be nil))))
 
 (describe "slacko-consult-embark-export"
   (it "renders every candidate into the search buffer"
@@ -601,9 +868,19 @@ USERNAME is what Slack calls the author."
       (with-current-buffer (get-buffer-create " slacko-test-origin")
         (slacko-consult-embark-export candidates)
         (expect major-mode :to-be 'slacko-search-mode)
-        (expect (buffer-name) :to-equal slacko-search-buffer-name)))))
+        (expect (buffer-name) :to-equal slacko-search-buffer-name))))
+
+  (it "renders only the candidates that carry a message, for their workspace"
+    (let ((slacko-render-resolve-mentions nil))
+      (spy-on 'slacko-reactions-setup)
+      (with-current-buffer (slacko-consult-embark-export
+                            (list (slacko-consult--candidate (slacko-consult-tests--match))
+                                  "not a candidate"))
+        (expect (how-many "^\\* " (point-min) (point-max)) :to-equal 1)
+        (expect slacko-render-host :to-equal "team.slack.com")))))
 
 ;; Local Variables:
 ;; package-lint-main-file: "slacko.el"
+;; read-symbol-shorthands: (("gen/" . "test-check-gen-") ("tc/" . "test-check-"))
 ;; End:
 ;;; slacko-consult-tests.el ends here

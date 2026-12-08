@@ -9,6 +9,15 @@ All notable changes to this project will be documented in this file.
 - ~slacko-creds-refresh~ missed the workspaces of an Enterprise Grid org, which the Slack app no longer names in IndexedDB.  Workspaces are read from the app's =storage/root-state.json= first, and a refresh also renews every workspace already in the credentials file, and the one a link points to
 - The session cookie is only ever sent to a ~*.slack.com~ host, whatever host a pasted link names
 - Any two tildes on a line struck the text between them through, so ~cd ~/src then ~/bin~ showed as ~cd +/src then +/bin~, and the tildes of inline code and of link URLs turned into ~+~ as well.  As in Slack, tildes now strike text through only when they are not glued to a word and the text between them starts and ends with a non-space, and never inside inline code or a link
+- An indented ~#+end_src~ line inside a code block ended the org block early, and a code line starting with ~,*~ lost its comma when read back.  Code lines are escaped the way org reads them back
+- A message line starting with stars and a space, as in a bot's bullet list, became an org heading and broke the outline of search and thread buffers.  It stays text now
+- Mentions of Enterprise Grid users, whose ids start with ~W~, and mentions that carry a name, ~<@U1|name>~, stayed raw in search and thread buffers, as did channel mentions without a name and those of old private channels
+- Search results without Consult lost the indentation of code and of indented lines, and a buffer searched before indented every code line by two spaces
+- A deleted file showed as ~[[][file]]~, which org does not read as a link.  It shows as its name
+- A shared message's sub-heading sat at the second level whatever the level of the message sharing it
+- Consult candidates upcased the name that replaced a user id, so ~<@U026NQLSBLH>~ read ~@ALICE~, and garbled a group mention without its handle, ~<!subteam^S1>~
+- A failed ~gpg~ run deleted the credentials file it was meant to update.  The file stays as it was
+- A workspace that refuses ~emoji.list~ was asked again each time a Slacko buffer turned emoji on.  It is asked once a session, whatever the answer
 
 ** Changed
 - The tests run with the network, the browser and the Slack app's data out of reach, so no test, and no mutant mutante runs them on, can touch them.  A test that left a timer to close the browser's active tab on macOS no longer does

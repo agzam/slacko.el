@@ -70,7 +70,59 @@
         (slacko-reactions-reset)
         (expect slacko-reactions--entries :to-be nil)
         (expect slacko-reactions--requests :to-equal 0)
-        (expect (marker-position (plist-get entry :marker)) :to-be nil)))))
+        (expect (marker-position (plist-get entry :marker)) :to-be nil))))
+
+  (it "cancels the fetch it had scheduled"
+    (slacko-reactions-tests--with-buffer 5
+      (let ((timer (run-at-time 3600 nil #'ignore)))
+        (unwind-protect
+            (progn
+              (setq slacko-reactions--timer timer)
+              (slacko-reactions-reset)
+              (expect slacko-reactions--timer :to-be nil)
+              (expect (memq timer timer-list) :to-be nil))
+          (cancel-timer timer))))))
+
+(describe "slacko-reactions-setup"
+  (it "fetches now and again whenever this buffer scrolls"
+    (slacko-reactions-tests--with-buffer 5
+      (spy-on 'slacko-reactions-refresh)
+      (slacko-reactions-setup)
+      (expect (local-variable-p 'window-scroll-functions) :to-be t)
+      (expect (memq #'slacko-reactions--on-scroll window-scroll-functions) :to-be-truthy)
+      (expect (memq #'slacko-reactions--on-scroll (default-value 'window-scroll-functions))
+              :to-be nil)
+      (expect 'slacko-reactions-refresh :to-have-been-called))))
+
+(describe "slacko-reactions-refresh"
+  (it "schedules one fetch, however often it is asked"
+    (slacko-reactions-tests--with-buffer 5
+      (spy-on 'run-at-time :and-return-value 'a-timer)
+      (slacko-reactions-refresh)
+      (slacko-reactions-refresh)
+      (expect slacko-reactions--timer :to-be 'a-timer)
+      (expect (spy-calls-count 'run-at-time) :to-equal 1)
+      (expect (spy-calls-args-for 'run-at-time 0)
+              :to-equal (list slacko-reactions-delay nil #'slacko-reactions--run
+                              (current-buffer))))))
+
+(describe "slacko-reactions--on-scroll"
+  (it "fetches for a window that shows this buffer, and for no other"
+    (slacko-reactions-tests--with-buffer 5
+      (spy-on 'slacko-reactions-refresh)
+      (slacko-reactions--on-scroll (selected-window) 1)
+      (expect (spy-calls-count 'slacko-reactions-refresh) :to-equal 1)
+      (with-temp-buffer
+        (slacko-reactions--on-scroll (selected-window) 1))
+      (expect (spy-calls-count 'slacko-reactions-refresh) :to-equal 1)))
+
+  (it "fetches nothing for a window that is gone"
+    (slacko-reactions-tests--with-buffer 5
+      (spy-on 'slacko-reactions-refresh)
+      (let ((window (split-window)))
+        (delete-window window)
+        (slacko-reactions--on-scroll window 1))
+      (expect 'slacko-reactions-refresh :not :to-have-been-called))))
 
 (describe "slacko-reactions--due"
   (it "takes the pending entries inside the span"
@@ -103,6 +155,13 @@
         (expect (slacko-reactions--due (list first second) 1 50 1)
                 :to-equal (list first)))))
 
+  (it "takes the start of the span and leaves its end"
+    (slacko-reactions-tests--with-buffer 20
+      (let ((at-start (slacko-reactions-tests--entry 10))
+            (at-end (slacko-reactions-tests--entry 50)))
+        (expect (slacko-reactions--due (list at-end at-start) 10 50 10)
+                :to-equal (list at-start)))))
+
   (it "takes nothing when no request slot is free"
     (slacko-reactions-tests--with-buffer 20
       (let ((entry (slacko-reactions-tests--entry 10)))
@@ -122,6 +181,17 @@
                 (save-excursion
                   (goto-char (window-start window))
                   (forward-line (* 2 height))
+                  (point))))))
+
+  (it "reaches no further than the window without lookahead"
+    (slacko-reactions-tests--with-buffer 200
+      (let* ((slacko-reactions-lookahead 0)
+             (window (selected-window)))
+        (expect (cdr (slacko-reactions--span window))
+                :to-equal
+                (save-excursion
+                  (goto-char (window-start window))
+                  (forward-line (window-body-height window))
                   (point)))))))
 
 (describe "slacko-reactions--insert"
@@ -215,6 +285,14 @@
         (expect (buffer-substring-no-properties (point-min) (line-end-position))
                 :to-match ":rocket:"))))
 
+  (it "frees one request slot per answer"
+    (slacko-reactions-tests--with-buffer 5
+      (spy-on 'slacko-reactions-refresh)
+      (let ((entry (slacko-reactions-tests--entry (point-min))))
+        (setq slacko-reactions--requests 2)
+        (slacko-reactions--receive (current-buffer) entry nil)
+        (expect slacko-reactions--requests :to-equal 1))))
+
   (it "moves on without retrying a request that failed"
     (slacko-reactions-tests--with-buffer 5
       (spy-on 'slacko-reactions-refresh)
@@ -236,6 +314,23 @@
           (slacko-reactions-tests--entry (+ (point-min) i)))
         (slacko-reactions--run (current-buffer))
         (expect (spy-calls-count 'slacko-reactions--fetch) :to-equal 2))))
+
+  (it "counts the requests still in flight against the cap"
+    (slacko-reactions-tests--with-buffer 200
+      (spy-on 'slacko-reactions--fetch)
+      (let ((slacko-reactions-max-requests 2))
+        (setq slacko-reactions--requests 1)
+        (dotimes (i 5)
+          (slacko-reactions-tests--entry (+ (point-min) i)))
+        (slacko-reactions--run (current-buffer))
+        (expect (spy-calls-count 'slacko-reactions--fetch) :to-equal 1))))
+
+  (it "lets the next scroll schedule a fetch again"
+    (slacko-reactions-tests--with-buffer 20
+      (spy-on 'slacko-reactions--fetch)
+      (setq slacko-reactions--timer 'a-timer)
+      (slacko-reactions--run (current-buffer))
+      (expect slacko-reactions--timer :to-be nil)))
 
   (it "leaves a buffer no window shows alone"
     (let ((buffer (generate-new-buffer " *slacko-reactions-hidden*")))

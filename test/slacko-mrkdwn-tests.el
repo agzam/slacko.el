@@ -60,6 +60,69 @@ A span is a vector of its text and the separator after it."
           (mapconcat (lambda (span) (concat mark (aref span 0) mark (aref span 1))) spans "")
           mark last mark trail))
 
+(defun slacko-mrkdwn-tests--joined (separator gen)
+  "Generator of what GEN makes, a list of strings, joined by SEPARATOR."
+  (gen/fmap (lambda (parts) (string-join parts separator)) gen))
+
+(defconst slacko-mrkdwn-tests--slack-inline
+  (gen/one-of
+   [(gen/elements '("a" "word" "x1" "Hi" "café" "&amp;" "&lt;b&gt;" "a&amp;b"))
+    (gen/elements '("*b*" "*bold text*" "_i_" "_two words_" "~s~" "~gone now~"))
+    (gen/elements '("`x`" "`a b`" "`1 &amp; 2`" "`&lt;p&gt;`" "`*x*`" "`_y_`"))
+    (gen/elements '("<https://a.com/p?q=1&amp;r=2|docs>" "<https://a.com/x|*b* c>"
+                    "<https://a.com/x>" "<mailto:a@b.c|mail>"))])
+  "Inline mrkdwn as Slack sends it: words, emphasis, code, links, entities.
+No mentions, which the renderer resolves before converting, and no org
+emphasis that Slack has not, such as /x/ or =x=.")
+
+(defconst slacko-mrkdwn-tests--code-line
+  (gen/elements '("x = 1" "* item" "#+end_src" ",* c" ",#+x" "  #+end_src"
+                  "  * sub" "#+begin_quote" "a &amp; b" "&lt;b&gt;" ""))
+  "A line of code, often one org would read as its own markup.")
+
+(defconst slacko-mrkdwn-tests--code-block
+  (gen/fmap (lambda (parts)
+              (format "```\n%s\n```"
+                      (string-trim-right
+                       (string-join (cons (aref parts 0) (aref parts 1)) "\n"))))
+            (gen/tuple (gen/elements '("x = 1" "* item" "#+end_src" ",* c"))
+                       (gen/list slacko-mrkdwn-tests--code-line)))
+  "A code block on lines of its own, without a language.")
+
+(defun slacko-mrkdwn-tests--lines (gen)
+  "Generator of 2 to 8 lines that GEN makes, joined and trimmed.
+Several lines a trial, since every trial pays for an org buffer."
+  (gen/fmap (lambda (lines) (string-trim (string-join (append lines nil) "\n")))
+            (gen/vector gen 2 8)))
+
+(defconst slacko-mrkdwn-tests--message
+  (slacko-mrkdwn-tests--lines
+   (gen/frequency
+    [[4 (gen/fmap (lambda (parts) (string-join (cons (aref parts 0) (aref parts 1)) " "))
+                  (gen/tuple (gen/elements '("a" "Hi" "*b*"))
+                             (gen/list slacko-mrkdwn-tests--slack-inline)))]
+     [1 slacko-mrkdwn-tests--code-block]
+     [1 (gen/return "")]]))
+  "A Slack message of lines and code blocks.
+A line starts with a word: one starting with &gt; is a quote, which reads
+back as text, and one starting with stars is kept out of org's outline.")
+
+(defconst slacko-mrkdwn-tests--org-text
+  (slacko-mrkdwn-tests--lines
+   (slacko-mrkdwn-tests--joined
+    " "
+    (gen/fmap
+     (lambda (parts) (cons (aref parts 0) (aref parts 1)))
+     (gen/tuple
+      (gen/elements '("a" "Hi"))
+      (gen/list
+       (gen/elements '("word" "*b*" "_u_" "+s+" "~c~" "~a & b~" "~x<y~"
+                       "[[https://a.com][A]]" "[[https://a.com/x]]"
+                       "[[https://a.com][*b* c]]" "&" "<x>" "&amp;" ">")))))))
+  "Org text with every markup `slacko-mrkdwn-from-org' translates both ways.
+Italic and verbatim are left out: Slack has one italic, which reads back
+as underline, and no verbatim.")
+
 (describe "slacko-mrkdwn--convert-code-blocks"
   (it "converts multiline code block with language"
     (let ((input "```python\nprint('hello')\nprint('world')\n```"))
@@ -106,7 +169,11 @@ A span is a vector of its text and the separator after it."
   (it "preserves internal whitespace and newlines"
     (let ((input "```\nline1\n\nline2\n  indented\n```"))
       (expect (slacko-mrkdwn--convert-code-blocks input)
-              :to-match "line1\n\nline2\n  indented"))))
+              :to-match "line1\n\nline2\n  indented")))
+
+  (it "comma-escapes lines org would read as a heading or a keyword"
+    (expect (slacko-mrkdwn--convert-code-blocks "```\n* a\n#+b\nc\n```")
+            :to-equal "#+begin_src text\n,* a\n,#+b\nc\n#+end_src")))
 
 (describe "slacko-mrkdwn--convert-inline-code"
   (it "converts single backtick to org verbatim"
@@ -146,6 +213,10 @@ A span is a vector of its text and the separator after it."
     (let ((input "See <https://one.com|One> and <https://two.com>"))
       (expect (slacko-mrkdwn--convert-links input)
               :to-equal "See [[https://one.com][One]] and [[https://two.com]]")))
+
+  (it "converts a bare URL that comes before a labeled one"
+    (expect (slacko-mrkdwn--convert-links "<https://a.com> and <https://b.com|B>")
+            :to-equal "[[https://a.com]] and [[https://b.com][B]]"))
 
   (it "handles links with complex URLs"
     (expect (slacko-mrkdwn--convert-links "<https://example.com/path?query=1&foo=bar|Link>")
@@ -244,14 +315,6 @@ A span is a vector of its text and the separator after it."
             :to-equal "normal\n│ quoted\nnormal again")))
 
 (describe "slacko-mrkdwn--decode-entities"
-  (it "decodes &amp;"
-    (expect (slacko-mrkdwn--decode-entities "fish &amp; chips")
-            :to-equal "fish & chips"))
-
-  (it "decodes &lt; and &gt;"
-    (expect (slacko-mrkdwn--decode-entities "1 &lt; 2 &gt; 3")
-            :to-equal "1 < 2 > 3"))
-
   (it "decodes &amp; last so double-encoded entities stay literal"
     (expect (slacko-mrkdwn--decode-entities "&amp;gt; &amp;lt; &amp;amp;")
             :to-equal "&gt; &lt; &amp;")))
@@ -348,6 +411,21 @@ A span is a vector of its text and the separator after it."
     (let ((result (slacko-mrkdwn-to-org "```\nif (a &lt; b &amp;&amp; b &gt; c) {}\n```")))
       (expect result :to-match "#\\+begin_src")
       (expect result :to-match "if (a < b && b > c) {}")))
+
+  (it "escapes a code line the way org reads it back"
+    (expect (slacko-mrkdwn-to-org "```\n,* c\n```")
+            :to-equal "#+begin_src text\n,,* c\n#+end_src")
+    (expect (slacko-mrkdwn-to-org "```\na\n  #+end_src\nb\n```")
+            :to-equal "#+begin_src text\na\n  ,#+end_src\nb\n#+end_src"))
+
+  (it "keeps a line that starts with a star out of org's outline"
+    (expect (slacko-mrkdwn-to-org "* item")
+            :to-equal "\N{ZERO WIDTH SPACE}* item"))
+
+  (it "keeps the letter case of what it converts"
+    ;; upcasing changes a titlecase digraph such as ǅ, which counts as upper case
+    (expect (slacko-mrkdwn-to-org "`ǅǅ` <HTTPS://X.COM|ǅ> <HTTPS://ǅ.COM> ~ǅǅ~")
+            :to-equal "~ǅǅ~ [[HTTPS://X.COM][ǅ]] [[HTTPS://ǅ.COM]] +ǅǅ+"))
 
   (it "puts a code block back as it was, case and backslashes included"
     (expect (slacko-mrkdwn-to-org "Run:\n```\nprintf(\"%s\\n\", Name)\n```")
@@ -467,14 +545,52 @@ A span is a vector of its text and the separator after it."
     (expect (slacko-mrkdwn-from-org "- one\n- two /x/\n\n* top\nlast")
             :to-equal "- one\n- two _x_\n\n* top\nlast"))
 
-  (it "returns what `slacko-mrkdwn-to-org' reads back"
-    (let ((org "*b* ~c~ +s+ [[https://a.com][A]] & <x>"))
-      (expect (slacko-mrkdwn-to-org (slacko-mrkdwn-from-org org))
-              :to-equal org)))
+  (it "keeps the blank lines after a block"
+    (expect (slacko-mrkdwn-from-org
+             "#+begin_src\nx\n#+end_src\n\nafter\n#+begin_quote\nq\n#+end_quote\n\nlast")
+            :to-equal "```\nx\n```\n\nafter\n> q\n\nlast"))
+
+  (it "ends where the text ends, after a closing block too"
+    (expect (slacko-mrkdwn-from-org "text\n#+begin_src\nx\n#+end_src\n")
+            :to-equal "text\n```\nx\n```"))
+
+  (it "starts where the text starts"
+    (expect (slacko-mrkdwn-from-org "\n\nfoo") :to-equal "foo"))
 
   (it "returns plain text without properties"
     (expect (text-properties-at 0 (slacko-mrkdwn-from-org "plain words"))
             :to-be nil)))
+
+(describe "slacko-mrkdwn round trips"
+  (it "decodes what it escapes"
+    (tc/checking "entities" 100
+        [text (slacko-mrkdwn-tests--joined
+               "" (gen/list (gen/elements '("&" "<" ">" ";" "amp" "lt" "gt" "#" "a" " "
+                                            "&amp;" "&lt;" "&gt;"))))]
+      (expect (slacko-mrkdwn--decode-entities (slacko-mrkdwn--escape text))
+              :to-equal text)))
+
+  (it "gives back the Slack message it turned into org"
+    (tc/checking "mrkdwn" 30 [message slacko-mrkdwn-tests--message]
+      (expect (slacko-mrkdwn-from-org (slacko-mrkdwn-to-org message))
+              :to-equal message)))
+
+  (it "gives back the org text it turned into mrkdwn"
+    (tc/checking "org" 30 [text slacko-mrkdwn-tests--org-text]
+      (expect (slacko-mrkdwn-to-org (slacko-mrkdwn-from-org text))
+              :to-equal text)))
+
+  (it "keeps every line of a message out of org's outline"
+    (tc/checking "outline" 30
+        [message (slacko-mrkdwn-tests--lines
+                  (gen/one-of [(gen/elements '("* item" "** sub item" "*** " "*b* x"
+                                               "a * b" "x"))
+                               slacko-mrkdwn-tests--code-block]))]
+      (expect (with-temp-buffer
+                (delay-mode-hooks (org-mode))
+                (insert (slacko-mrkdwn-to-org message))
+                (org-element-map (org-element-parse-buffer) 'headline #'identity))
+              :to-be nil))))
 
 ;; Local Variables:
 ;; package-lint-main-file: "slacko.el"

@@ -25,6 +25,7 @@
 
 (require 'subr-x)
 (require 'org-element)
+(require 'org-src)
 
 ;;; Faces
 
@@ -69,18 +70,9 @@ Handles blocks with or without language identifiers."
              (code (match-string-no-properties 2))
              ;; Trim leading/trailing whitespace from code
              (trimmed-code (string-trim code))
-             ;; Escape lines starting with * or #+  (org's comma-escape)
-             (escaped-code
-              (mapconcat
-               (lambda (line)
-                 (if (string-match-p "\\`\\(?:\\*\\|#\\+\\)" line)
-                     (concat "," line)
-                   line))
-               (split-string trimmed-code "\n")
-               "\n"))
              (replacement (format "#+begin_src %s\n%s\n#+end_src"
                                  (if (and lang (not (string-empty-p lang))) lang "text")
-                                 escaped-code)))
+                                 (org-escape-code-in-string trimmed-code))))
         (delete-region match-start match-end)
         (goto-char match-start)
         (insert replacement)))
@@ -192,6 +184,12 @@ Not yet implemented:
 
       ;; Convert blockquotes (before restoring code blocks)
       (setq text-with-placeholders (slacko-mrkdwn--convert-blockquotes text-with-placeholders))
+
+      ;; Slack has no headings, so a line starting with stars and a space
+      ;; is text, which a zero-width space keeps out of org's outline
+      (setq text-with-placeholders
+            (replace-regexp-in-string "^\\*+ " "\N{ZERO WIDTH SPACE}\\&"
+                                      text-with-placeholders t))
 
       ;; Restore and convert code blocks
       (dolist (pair protected-blocks)

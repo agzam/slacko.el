@@ -293,8 +293,7 @@ ENTRIES is a list of (host token cookie) triples."
             (with-temp-file tmp
               (insert contents))
             (set-file-modes tmp #o600)
-            (when (file-exists-p slacko-creds-gpg-file)
-              (delete-file slacko-creds-gpg-file))
+            ;; --yes overwrites the file, which stays as it was if gpg fails
             (let ((exit-code
                    (call-process
                     "gpg" nil nil nil

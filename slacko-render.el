@@ -151,14 +151,16 @@ CALLBACK runs when every request has answered, refused or failed."
 
 (defun slacko-render-resolve-user-mentions (host text)
   "Replace <@USER_ID> mentions in TEXT with display names for HOST.
+A name Slack sent with the mention, as in <@U1|name>, spares the lookup.
 If HOST is nil or credentials unavailable, return TEXT unchanged."
-  (if (and host text (string-match-p "<@U[A-Z0-9]+>" text))
+  (if (and host text (string-match-p "<@[UW][A-Z0-9]+[|>]" text))
       (condition-case nil
           (let ((result text))
-            (while (string-match "<@\\(U[A-Z0-9]+\\)>" result)
+            (while (string-match "<@\\([UW][A-Z0-9]+\\)\\(?:|\\([^>]*\\)\\)?>" result)
               (let* ((uid (match-string 1 result))
-                     (name (save-match-data
-                             (slacko-render-resolve-user host uid)))
+                     (name (or (slacko-render--non-empty (match-string 2 result))
+                               (save-match-data
+                                 (slacko-render-resolve-user host uid))))
                      (replacement (format "@%s" name)))
                 (setq result (replace-match replacement t t result))))
             result)
@@ -251,14 +253,14 @@ that name is resolved like any other mention."
     (concat "#" (alist-get 'name channel)))))
 
 (defun slacko-render-resolve-channel-mentions (host text)
-  "Replace <#CHANNEL_ID|name> mentions in TEXT with org links.
+  "Replace <#CHANNEL_ID> and <#CHANNEL_ID|name> mentions in TEXT with org links.
 When name is provided after the pipe, use it directly.
 Otherwise, resolve via API (cached).
 If HOST is nil or credentials unavailable, return TEXT unchanged."
-  (if (and host text (string-match-p "<#C[A-Z0-9]+|" text))
+  (if (and host text (string-match-p "<#[CGD][A-Z0-9]+[|>]" text))
       (condition-case nil
           (let ((result text))
-            (while (string-match "<#\\(C[A-Z0-9]+\\)|\\([^>]*\\)>" result)
+            (while (string-match "<#\\([CGD][A-Z0-9]+\\)\\(?:|\\([^>]*\\)\\)?>" result)
               (let* ((cid (match-string 1 result))
                      (inline-name (match-string 2 result))
                      (name (if (and inline-name
@@ -366,8 +368,9 @@ Returns nil when channel info is not available."
   (dolist (file files)
     (let* ((name (or (alist-get 'name file) "file"))
            (url (or (alist-get 'url_private file)
-                    (alist-get 'permalink file)
-                    ""))
+                    (alist-get 'permalink file)))
+           ;; a deleted file comes without a link, and org reads none in [[][x]]
+           (link (if url (format "[[%s][%s]]" url name) name))
            (ptype (alist-get 'pretty_type file))
            (mimetype (alist-get 'mimetype file))
            (size (alist-get 'size file)))
@@ -377,11 +380,11 @@ Returns nil when channel info is not available."
                (string-prefix-p "image/" mimetype)
                (slacko-render--insert-image file host))
           ;; Link below the image for reference
-          (insert (format "  /[[%s][%s]]/\n" url name))
+          (insert (format "  /%s/\n" link))
         ;; Fallback: regular link with size info
         (let ((size-str (slacko-render--format-file-size size)))
-          (insert (format "- [[%s][%s]]%s\n"
-                          url name
+          (insert (format "- %s%s\n"
+                          link
                           (cond
                            ((and (not (string-empty-p size-str)) ptype)
                             (format " (%s, %s)" size-str ptype))
@@ -406,9 +409,10 @@ Returns nil when channel info is not available."
              reactions "  ")
             "\n")))
 
-(defun slacko-render--insert-share-info (share-info host)
+(defun slacko-render--insert-share-info (share-info host &optional level)
   "Insert shared message sub-heading from SHARE-INFO plist.
-HOST is used for building links."
+HOST is used for building links.  LEVEL is the heading level of the
+message that shares it, 1 by default."
   (when share-info
     (let* ((orig-author (plist-get share-info :author-name))
            (orig-author-id (plist-get share-info :author-id))
@@ -434,7 +438,8 @@ HOST is used for building links."
                   "#unknown"))
                (orig-permalink
                 (replace-regexp-in-string "^https:" "slack:" orig-url)))
-          (insert (format "** /Shared from %s | Posted in %s | [[%s][%s]]/\n"
+          (insert (format "%s /Shared from %s | Posted in %s | [[%s][%s]]/\n"
+                          (make-string (1+ (or level 1)) ?*)
                           orig-author-link
                           orig-channel-link
                           orig-permalink
@@ -495,7 +500,7 @@ callers that fetch reactions after the message is on screen."
       (insert (format "%s %s | [[%s][%s]]\n"
                       stars author-link permalink timestamp)))
     ;; Share info sub-heading
-    (slacko-render--insert-share-info share-info host)
+    (slacko-render--insert-share-info share-info host level)
     ;; Text body
     (unless (string-empty-p text)
       (insert text "\n"))

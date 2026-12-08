@@ -74,6 +74,8 @@ or an \"alias:NAME\" string.")
 Populates `slacko-emoji--workspace-emojis' for HOST.
 Only fetches once per session per host."
   (unless (gethash host slacko-emoji--workspace-fetched)
+    ;; marked first: a workspace that refused would refuse every buffer again
+    (puthash host t slacko-emoji--workspace-fetched)
     (condition-case err
         (when-let* ((resp (progn
                             (require 'slacko-creds)
@@ -84,12 +86,10 @@ Only fetches once per session per host."
             (dolist (pair emoji-alist)
               (puthash (symbol-name (car pair)) (cdr pair) table))
             (puthash host table slacko-emoji--workspace-emojis))
-          (puthash host t slacko-emoji--workspace-fetched)
           (message "Fetched %d custom emojis for %s"
                    (hash-table-count (gethash host slacko-emoji--workspace-emojis))
                    host))
       (error
-       (puthash host t slacko-emoji--workspace-fetched)
        (message "Failed to fetch workspace emojis for %s: %s" host err)))))
 
 (defun slacko-emoji--resolve-alias (name host &optional depth)
