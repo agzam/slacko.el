@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
 - The session cookie is only ever sent to a ~*.slack.com~ host, whatever host a pasted link names
 - Any two tildes on a line struck the text between them through, so ~cd ~/src then ~/bin~ showed as ~cd +/src then +/bin~, and the tildes of inline code and of link URLs turned into ~+~ as well.  As in Slack, tildes now strike text through only when they are not glued to a word and the text between them starts and ends with a non-space, and never inside inline code or a link
 
+** Changed
+- The tests run with the network, the browser and the Slack app's data out of reach, so no test, and no mutant mutante runs them on, can touch them.  A test that left a timer to close the browser's active tab on macOS no longer does
+
 * [1.4.0] - 2026-09-22
 ** Changed (breaking)
 - ~C-c o~ is gone from both mode maps.  ~C-c LETTER~ is reserved for users, and a package taking one is an error to ~package-lint~.  ~RET~ now follows the link at point, which is what ~C-c C-o~ did in these read-only org buffers, and ~C-c C-o~ forces the Slack desktop app

@@ -25,6 +25,8 @@
     (let* ((test-path "//workspace.slack.com/archives/C123/p456")
            (expected-url "https://workspace.slack.com/archives/C123/p456"))
       (spy-on 'browse-url)
+      ;; on macOS the real timer would close the browser's active tab
+      (spy-on 'run-at-time)
       (slacko--follow-link test-path)
       (expect 'browse-url :to-have-been-called-with expected-url)))
 

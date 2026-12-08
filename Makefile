@@ -27,6 +27,13 @@ EMACS_Q = emacs -Q --init-directory "$(SANDBOX)" \
 
 EMACS = $(EMACS_Q) --batch
 
+# Keeps the tests, and every mutant mutante runs them on, away from the
+# Slack app's data and the keychain behind it, the network and the
+# browser, whichever path a mutant takes past the stubs.
+TEST_GUARD = --eval "(setq slacko-creds-slack-data-dir \"$(SANDBOX)/no-slack-app/\")" \
+	--eval "(dolist (f '(url-retrieve url-retrieve-synchronously browse-url)) \
+	  (advice-add f :override (lambda (&rest _) (error \"%s in a test\" f))))"
+
 # consult, embark and emojify are not dependencies of the package; they
 # are here so the tests can exercise the integration where they are
 # installed.  package-lint and pkg-info are the lint harness, pkg-info
@@ -70,12 +77,12 @@ $(ELPA):
 	@$(MAKE) deps
 
 test:
-	$(EMACS) -f package-initialize -L . -L test -f buttercup-run-discover
+	$(EMACS) -f package-initialize -L . -L test $(TEST_GUARD) -f buttercup-run-discover
 
 # make mutate FILE=slacko-mrkdwn.el DEFUNS='^slacko-mrkdwn-to-org$'
 # $(value ...) keeps the $ that anchors the regexp from make's expansion
 mutate: | $(ELPA)
-	$(EMACS) -f package-initialize -L . -L test -l mutante \
+	$(EMACS) -f package-initialize -L . -L test $(TEST_GUARD) -l mutante \
 	  -f mutante-batch-and-exit --jobs $(JOBS) \
 	  --defuns '$(value DEFUNS)' $(FILE) -- $(TESTS)
 
