@@ -812,11 +812,11 @@ RESPONSES maps a parameter value, such as a channel id, to the answer."
     (expect (slacko-render--download-image "https://files.slack.com/x.png" "host")
             :to-be nil)))
 
+;; `assume' only cancels a spec from inside it: buttercup runs the spec
+;; body even when a `before-each' assumption fails
 (describe "slacko-render--insert-image"
-  (before-each
-    (assume (image-type-available-p 'pbm) "Emacs has no PBM support"))
-
   (it "inserts the image, with the file's name as its text"
+    (assume (image-type-available-p 'pbm) "Emacs has no PBM support")
     (spy-on 'slacko-render--download-image :and-return-value "P1\n1 1\n1\n")
     (with-temp-buffer
       (expect (slacko-render--insert-image
@@ -831,6 +831,7 @@ RESPONSES maps a parameter value, such as a channel id, to the answer."
       (expect 'slacko-render--download-image :to-have-been-called-with "t480" "host")))
 
   (it "calls an image without a name image"
+    (assume (image-type-available-p 'pbm) "Emacs has no PBM support")
     (spy-on 'slacko-render--download-image :and-return-value "P1\n1 1\n1\n")
     (with-temp-buffer
       (slacko-render--insert-image '((mimetype . "image/png") (url_private . "u")) "host")
