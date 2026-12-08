@@ -1,4 +1,4 @@
-.PHONY: help deps test lint checkdoc melpazoid check-compile compile clean
+.PHONY: help deps test mutate lint checkdoc melpazoid check-compile compile clean
 
 ELPA := $(CURDIR)/.elpa
 SANDBOX := $(CURDIR)/.sandbox
@@ -9,6 +9,9 @@ SOURCES := slacko-mrkdwn.el slacko-creds.el slacko-render.el \
 	slacko-consult.el slacko-jump.el
 
 SOURCES_EL := $(foreach f,$(SOURCES),\"$(f)\")
+
+TESTS := $(wildcard test/*-tests.el)
+JOBS ?= 4
 
 # Every Emacs here runs against a throwaway init directory and a
 # repo-local package directory: neither -Q nor --batch moves
@@ -34,7 +37,11 @@ define DEPS_SCRIPT
 (package-refresh-contents)
 (dolist (pkg '(buttercup emojify consult embark package-lint pkg-info))
   (unless (package-installed-p pkg)
-    (package-install pkg))))
+    (package-install pkg)))
+(unless (package-installed-p 'test-check)
+  (package-vc-install "https://github.com/agzam/test-check.el"))
+(unless (package-installed-p 'el-mutante)
+  (package-vc-install "https://github.com/agzam/el-mutante.el")))
 endef
 export DEPS_SCRIPT
 
@@ -42,6 +49,7 @@ help:
 	@echo "Available commands:"
 	@echo "  make deps          Install dependencies into .elpa"
 	@echo "  make test          Run the tests"
+	@echo "  make mutate        Grade the tests with el-mutante (FILE, DEFUNS)"
 	@echo "  make lint          Run package-lint"
 	@echo "  make checkdoc      Run checkdoc"
 	@echo "  make melpazoid     Run the harness a MELPA reviewer runs"
@@ -49,7 +57,12 @@ help:
 	@echo "  make check-compile Check for clean byte-compilation"
 	@echo "  make clean         Remove compiled files and the sandbox"
 
-deps:
+# package-vc-install records each clone in the sandbox's projects.eld
+# and fails after the clone when the sandbox is missing
+$(SANDBOX):
+	@mkdir -p "$(SANDBOX)"
+
+deps: | $(SANDBOX)
 	@echo "Installing dependencies into $(ELPA)"
 	$(EMACS) --eval "$$DEPS_SCRIPT"
 
@@ -58,6 +71,13 @@ $(ELPA):
 
 test:
 	$(EMACS) -f package-initialize -L . -L test -f buttercup-run-discover
+
+# make mutate FILE=slacko-mrkdwn.el DEFUNS='^slacko-mrkdwn-to-org$'
+# $(value ...) keeps the $ that anchors the regexp from make's expansion
+mutate: | $(ELPA)
+	$(EMACS) -f package-initialize -L . -L test -l el-mutante \
+	  -f el-mutante-batch-and-exit --jobs $(JOBS) \
+	  --defuns '$(value DEFUNS)' $(FILE) -- $(TESTS)
 
 # never filtered: MELPA's CI does not filter either, so a warning hidden
 # here surfaces during review instead of before it
