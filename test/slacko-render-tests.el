@@ -202,12 +202,29 @@
             :to-equal "hi @alice")
     (expect 'slacko-creds-api-request :not :to-have-been-called)))
 
+(describe "slacko-render-resolve-broadcasts"
+  (it "names a broadcast after its keyword, and a group by its label"
+    (expect (slacko-render-resolve-broadcasts
+             "<!here> <!channel> <!everyone> <!subteam^S0123|@infra> <!subteam^S0123>")
+            :to-equal "@here @channel @everyone @infra @subteam"))
+
+  (it "shows a date by the text Slack sent along"
+    (expect (slacko-render-resolve-broadcasts "due <!date^1392734382^{date_short}|Feb 18, 2014>")
+            :to-equal "due Feb 18, 2014"))
+
+  (it "leaves text without broadcasts, and nil, as they are"
+    (expect (slacko-render-resolve-broadcasts "a <https://x.com|link> & <@U1>")
+            :to-equal "a <https://x.com|link> & <@U1>")
+    (expect (slacko-render-resolve-broadcasts nil) :to-be nil)))
+
 (defconst slacko-render-tests--mention-text
   (gen/fmap (lambda (parts) (string-join parts " "))
             (gen/list (gen/elements '("hi" "<@U026NQLSBLH>" "<@W012A3CDE>" "<@UAB12|al>"
                                       "<@UAB12|>" "<#C024BE7LR|general>" "<#C024BE7LR|>"
-                                      "<#C024BE7LR>" "<#G0ABCDEF|secret>"))))
-  "Words and every form of user and channel mention Slack writes.")
+                                      "<#C024BE7LR>" "<#G0ABCDEF|secret>" "<!here>"
+                                      "<!channel>" "<!subteam^S0123|@infra>" "<!subteam^S0123>"
+                                      "<!date^1392734382^{date}|Feb 18>"))))
+  "Words and every form of user, channel and broadcast mention Slack writes.")
 
 (describe "resolving mentions"
   (it "resolves every mention whose name is known"
@@ -219,9 +236,10 @@
         (slacko-render-cache-channel "host" `((id . ,id) (name . "chan"))))
       (spy-on 'slacko-creds-api-request)
       (tc/checking "mentions" 100 [text slacko-render-tests--mention-text]
-        (expect (slacko-render-resolve-channel-mentions
-                 "host" (slacko-render-resolve-user-mentions "host" text))
-                :not :to-match "<[@#]"))
+        (expect (slacko-render-resolve-broadcasts
+                 (slacko-render-resolve-channel-mentions
+                  "host" (slacko-render-resolve-user-mentions "host" text)))
+                :not :to-match "<[@#!]"))
       (expect 'slacko-creds-api-request :not :to-have-been-called))))
 
 (describe "slacko-render-cache-user"
@@ -464,6 +482,15 @@ RESPONSES maps a parameter value, such as a channel id, to the answer."
             (lambda (_host text) text))
     (spy-on 'slacko-render-resolve-channel-mentions :and-call-fake
             (lambda (_host text) text)))
+
+  ;; org would read a group mention with a label as a link
+  (it "writes broadcasts and group mentions as names"
+    (with-temp-buffer
+      (slacko-render-message
+       '(:author "al" :text "<!here> ask <!subteam^S0123|@infra>" :ts nil
+         :permalink "slack://h/p1" :level 1 :host "h"))
+      (expect (buffer-substring-no-properties (point-min) (point-max))
+              :to-equal "* al | [[slack://h/p1][unknown date]]\n@here ask @infra\n\n")))
 
   (it "renders basic message with channel"
     (with-temp-buffer
@@ -855,6 +882,8 @@ RESPONSES maps a parameter value, such as a channel id, to the answer."
 
 (describe "slacko-render-setup-emoji"
   (it "turns emoji on where emojify is installed"
+    ;; loaded first, or loading it would replace the spy
+    (require 'slacko-emoji)
     (spy-on 'slacko-emoji--maybe-enable)
     (with-temp-buffer
       (slacko-render-setup-emoji))

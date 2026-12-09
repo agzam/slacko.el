@@ -19,6 +19,7 @@
 
 (require 'buttercup)
 (require 'cl-lib)
+(require 'test-check)
 (require 'slacko-emoji)
 (require 'slacko)
 (require 'slacko-thread)
@@ -130,7 +131,84 @@
         (insert "x")
         (expect (buffer-substring (overlay-start count) (overlay-end count)) :to-equal " 3")
         (delete-region (overlay-start count) (overlay-end count))
-        (expect (overlay-buffer count) :to-be nil)))))
+        (expect (overlay-buffer count) :to-be nil))))
+
+  ;; a custom emoji downloads with `url-retrieve-synchronously', and the
+  ;; reaction callbacks that run while it waits insert into this buffer
+  (it "keeps going when a reaction line lands before point during a download"
+    (with-temp-buffer
+      (insert "a :party: b")
+      (let ((emojify-emojis (make-hash-table)))
+        (spy-on 'slacko-emoji--resolve :and-call-fake
+                (lambda (shortcode _host)
+                  (save-excursion (goto-char (point-min)) (insert "reaction\n"))
+                  (concat "<" shortcode ">")))
+        (slacko-emoji--emojify-region (point-min) (point-max))
+        (let ((ov (car (overlays-in (point-min) (point-max)))))
+          (expect (buffer-substring (overlay-start ov) (overlay-end ov)) :to-equal ":party:")
+          (expect (overlay-get ov 'display) :to-equal "<:party:>")))))
+
+  (it "draws the count after a download that ran searches of its own"
+    (with-temp-buffer
+      (insert ":party: 3")
+      (let ((emojify-emojis (make-hash-table)))
+        (spy-on 'slacko-emoji--resolve :and-call-fake
+                (lambda (shortcode _host)
+                  (string-match "\\(x\\)\\(y\\)\\(z\\)" "xyz")
+                  (concat "<" shortcode ">")))
+        (slacko-emoji--emojify-region (point-min) (point-max))
+        (let ((count (seq-find (lambda (ov) (overlay-get ov 'slacko-emoji-count))
+                               (overlays-in (point-min) (point-max)))))
+          (expect (buffer-substring (overlay-start count) (overlay-end count)) :to-equal " 3")
+          (expect (substring-no-properties (overlay-get count 'display))
+                  :to-equal "\u200B3")))))
+
+  (it "asks for each shortcode once, however often it appears"
+    (with-temp-buffer
+      (insert ":party: 3 :party: 1\n:smile: :party:")
+      (let ((emojify-emojis (make-hash-table)))
+        (spy-on 'slacko-emoji--resolve :and-call-fake
+                (lambda (shortcode _host) (concat "<" shortcode ">")))
+        (slacko-emoji--emojify-region (point-min) (point-max))
+        (expect (sort (mapcar #'car (spy-calls-all-args 'slacko-emoji--resolve)) #'string<)
+                :to-equal '(":party:" ":smile:"))
+        (expect (seq-count (lambda (ov) (overlay-get ov 'slacko-emoji-shortcode))
+                           (overlays-in (point-min) (point-max)))
+                :to-equal 4)))))
+
+(defconst slacko-emoji-tests--reaction-text
+  (gen/fmap (lambda (words) (string-join words " "))
+            (gen/list (gen/elements '(":smile:" ":party: 3" ":+1: 12" "word" "\n" ":fire:"))))
+  "Words, shortcodes and reaction counts, over a few lines.")
+
+(describe "emojifying while reactions arrive"
+  (it "puts every overlay on its own shortcode, wherever the lines land"
+    (tc/checking "arrivals" 100 [text slacko-emoji-tests--reaction-text
+                                 lines (gen/list gen/nat)]
+      (with-temp-buffer
+        (insert text)
+        (let ((emojify-emojis (make-hash-table))
+              (shortcodes (how-many ":[a-z0-9_+-]+:" (point-min) (point-max))))
+          ;; each resolve lands one reaction line at the start of a line
+          (spy-on 'slacko-emoji--resolve :and-call-fake
+                  (lambda (shortcode _host)
+                    (when-let* ((line (nth (spy-calls-count 'slacko-emoji--resolve) lines)))
+                      (save-excursion
+                        (goto-char (point-min))
+                        (forward-line line)
+                        (insert "reaction\n")))
+                    (concat "<" shortcode ">")))
+          (slacko-emoji--emojify-region (point-min) (point-max))
+          (let ((overlays (overlays-in (point-min) (point-max))))
+            (expect (seq-remove (lambda (ov)
+                                  (equal (buffer-substring-no-properties
+                                          (overlay-start ov) (overlay-end ov))
+                                         (or (overlay-get ov 'slacko-emoji-shortcode)
+                                             (concat " " (substring (overlay-get ov 'display) 1)))))
+                                overlays)
+                    :to-equal nil)
+            (expect (seq-count (lambda (ov) (overlay-get ov 'slacko-emoji-shortcode)) overlays)
+                    :to-equal shortcodes)))))))
 
 (describe "slacko-emoji--remove-overlays"
   (before-all
@@ -331,6 +409,12 @@
     (expect (spy-calls-all-args 'message)
             :to-equal '(("%s" ":smile:") ("No emoji at point")))))
 
+(defun slacko-emoji-tests--settle ()
+  "Run the emoji scans the current buffer's changes queued, until none is left."
+  (when (fboundp 'slacko-emoji--scan-pending)
+    (while (symbol-value 'slacko-emoji--pending)
+      (funcall 'slacko-emoji--scan-pending (current-buffer)))))
+
 (describe "slacko-emoji--after-change"
   (before-all
     (unless (and (boundp 'emojify-emojis)
@@ -343,6 +427,7 @@
       (insert "keep :smile:\nnew :fire: here\nlast :heart:")
       (slacko-emoji--emojify-region (point-min) 13)
       (slacko-emoji--after-change 20 21 0)
+      (slacko-emoji-tests--settle)
       (expect (mapcar (lambda (ov) (overlay-get ov 'slacko-emoji-shortcode))
                       (sort (overlays-in (point-min) (point-max))
                             (lambda (a b) (< (overlay-start a) (overlay-start b)))))
@@ -356,10 +441,64 @@
       (delete-char 4)
       (insert "heart")
       (slacko-emoji--after-change 4 9 4)
+      (slacko-emoji-tests--settle)
       (let ((overlays (overlays-in (point-min) (point-max))))
         (expect (length overlays) :to-equal 1)
         (expect (overlay-get (car overlays) 'display) :to-equal "❤")
-        (expect (overlay-get (car overlays) 'slacko-emoji-shortcode) :to-equal ":heart:")))))
+        (expect (overlay-get (car overlays) 'slacko-emoji-shortcode) :to-equal ":heart:"))))
+
+  ;; an error out of a change hook makes Emacs drop every change hook of
+  ;; the buffer, org's and font-lock's among them
+  (it "keeps the buffer's change hooks when a scan fails"
+    (with-temp-buffer
+      (slacko-emoji-mode 1)
+      (spy-on 'slacko-emoji--emojify-region :and-throw-error 'error)
+      (spy-on 'message)
+      (expect (insert "x") :not :to-throw)
+      (slacko-emoji-tests--settle)
+      (expect (memq #'slacko-emoji--after-change after-change-functions) :to-be-truthy)
+      (expect (car (spy-calls-args-for 'message 0)) :to-equal "slacko-emoji: %s")
+      (slacko-emoji-mode -1)))
+
+  (it "scans as soon as the change is over"
+    (with-temp-buffer
+      (add-hook 'after-change-functions #'slacko-emoji--after-change nil t)
+      (insert "x")
+      (expect (time-less-p (timer--time slacko-emoji--timer) (time-add nil 0.5)) :to-be t)
+      (cancel-timer slacko-emoji--timer)))
+
+  (it "takes in text that lands at the end of a changed line before the scan"
+    (with-temp-buffer
+      (let ((emojify-emojis (make-hash-table)))
+        (add-hook 'after-change-functions #'slacko-emoji--after-change nil t)
+        (spy-on 'slacko-emoji--resolve :and-call-fake
+                (lambda (shortcode _host) (concat "<" shortcode ">")))
+        (insert ":fire:")
+        ;; as from inside another change hook, where nothing queues it
+        (let ((inhibit-modification-hooks t))
+          (insert " :smile:"))
+        (slacko-emoji-tests--settle)
+        (expect (sort (seq-keep (lambda (ov) (overlay-get ov 'slacko-emoji-shortcode))
+                                (overlays-in (point-min) (point-max)))
+                      #'string<)
+                :to-equal '(":fire:" ":smile:")))))
+
+  ;; text inserted while a change hook runs runs no change hooks itself
+  (it "draws the emojis of a line that lands while another downloads its emoji"
+    (with-temp-buffer
+      (let ((emojify-emojis (make-hash-table)))
+        (add-hook 'after-change-functions #'slacko-emoji--after-change nil t)
+        (spy-on 'slacko-emoji--resolve :and-call-fake
+                (lambda (shortcode _host)
+                  (when (equal shortcode ":party:")
+                    (save-excursion (goto-char (point-max)) (insert ":fire: 2\n")))
+                  (concat "<" shortcode ">")))
+        (insert ":party: 1\n")
+        (slacko-emoji-tests--settle)
+        (expect (sort (seq-keep (lambda (ov) (overlay-get ov 'slacko-emoji-shortcode))
+                                (overlays-in (point-min) (point-max)))
+                      #'string<)
+                :to-equal '(":fire:" ":party:"))))))
 
 (describe "slacko-emoji-mode setup"
   (before-all
@@ -401,7 +540,18 @@
       (expect (memq #'slacko-emoji--after-change (default-value 'after-change-functions))
               :to-be nil)
       (slacko-emoji-mode -1)
-      (expect (memq #'slacko-emoji--after-change after-change-functions) :to-be nil))))
+      (expect (memq #'slacko-emoji--after-change after-change-functions) :to-be nil)))
+
+  (it "drops the scan a change queued when it turns off"
+    (with-temp-buffer
+      (slacko-emoji-mode 1)
+      (insert ":fire:")
+      (let ((timer slacko-emoji--timer))
+        (expect (timerp timer) :to-be t)
+        (slacko-emoji-mode -1)
+        (expect (memq timer timer-list) :to-be nil))
+      (expect slacko-emoji--pending :to-be nil)
+      (expect slacko-emoji--timer :to-be nil))))
 
 (describe "slacko-emoji--maybe-enable"
   (it "turns the mode on in a graphical frame, and not in a terminal"
@@ -564,5 +714,6 @@
 
 ;; Local Variables:
 ;; package-lint-main-file: "slacko.el"
+;; read-symbol-shorthands: (("gen/" . "test-check-gen-") ("tc/" . "test-check-"))
 ;; End:
 ;;; slacko-emoji-tests.el ends here

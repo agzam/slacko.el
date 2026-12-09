@@ -122,7 +122,8 @@ LEVEL is the org heading level (1 or 2)."
                            name)))
                      "Unknown"))
          (ts (alist-get 'ts msg))
-         (text (alist-get 'text msg))
+         (attachments (alist-get 'attachments msg))
+         (text (slacko-render-message-text (alist-get 'text msg) attachments))
          (files (alist-get 'files msg))
          (reactions (alist-get 'reactions msg))
          ;; Build permalink from components
@@ -137,7 +138,8 @@ LEVEL is the org heading level (1 or 2)."
           :level level
           :files files
           :reactions reactions
-          :host host)))
+          :host host
+          :share-info (slacko-render-share-info attachments))))
 
 (defvar-local slacko-thread--id nil
   "Which thread this buffer holds: host, conversation and parent timestamp.")

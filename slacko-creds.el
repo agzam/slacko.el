@@ -294,15 +294,19 @@ ENTRIES is a list of (host token cookie) triples."
               (insert contents))
             (set-file-modes tmp #o600)
             ;; --yes overwrites the file, which stays as it was if gpg fails
-            (let ((exit-code
-                   (call-process
-                    "gpg" nil nil nil
-                    "--batch" "--yes" "--quiet"
-                    "--recipient" (slacko-creds--gpg-key)
-                    "--output" (expand-file-name slacko-creds-gpg-file)
-                    "--encrypt" tmp)))
+            (let* ((file (expand-file-name slacko-creds-gpg-file))
+                   (exit-code
+                    (call-process
+                     "gpg" nil nil nil
+                     "--batch" "--yes" "--quiet"
+                     "--recipient" (slacko-creds--gpg-key)
+                     "--output" file
+                     "--encrypt" tmp)))
               (unless (zerop exit-code)
-                (error "GPG encryption failed (exit %d)" exit-code))))
+                (error "GPG encryption failed (exit %d)" exit-code))
+              ;; gpg gives a file it creates the umask's mode, and keeps
+              ;; the mode of one it overwrites
+              (set-file-modes file #o600)))
         (when (file-exists-p tmp)
           (delete-file tmp))))
     (message "Slack credentials saved to %s" slacko-creds-gpg-file)))

@@ -332,6 +332,15 @@ FIELDS go over the usual ones."
       (expect (plist-get result :share-info) :to-be nil)
       (expect (plist-get result :text) :to-equal "see https://x.com")))
 
+  ;; json-read gives JSON false as :json-false, which is not nil
+  (it "shares nothing for an attachment Slack marks as no share"
+    (expect (plist-get (slacko--parse-result
+                        (slacko-tests--match "hi" nil
+                                             '(attachments . (((is_share . :json-false)
+                                                               (text . "preview"))))))
+                       :share-info)
+            :to-be nil))
+
   (it "parses a result that holds nothing but a conversation"
     (expect (slacko--parse-result '((channel . ((id . "C1")))))
             :to-equal '(:author "Unknown" :author-id nil :text "" :ts nil :permalink ""

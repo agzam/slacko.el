@@ -275,6 +275,24 @@ If HOST is nil or credentials unavailable, return TEXT unchanged."
         (error text))
     text))
 
+;;; Broadcasts
+
+(defun slacko-render-resolve-broadcasts (text)
+  "Replace Slack's broadcast and group mentions in TEXT with plain names.
+<!here> reads @here, <!subteam^ID|@team> its label, and a date the text
+Slack sent along with it."
+  (if text
+      (replace-regexp-in-string
+       "<!\\([^|>]+\\)\\(?:|\\([^>]*\\)\\)?>"
+       (lambda (match)
+         (let ((keyword (match-string 1 match))
+               (label (match-string 2 match)))
+           (or (slacko-render--non-empty label)
+               ;; no regexp here: the match data still says what to replace
+               (concat "@" (substring keyword 0 (string-search "^" keyword))))))
+       text t 'literal)
+    text))
+
 ;;; Images
 
 (defun slacko-render--image-url-for-file (file)
@@ -409,6 +427,24 @@ Returns nil when channel info is not available."
              reactions "  ")
             "\n")))
 
+(defun slacko-render-share-info (attachments)
+  "The message ATTACHMENTS share, as `slacko-render-message' takes it, or nil.
+Slack sends a shared message as the first attachment, marked is_share."
+  (when-let* ((attachment (car-safe attachments))
+              ((eq (alist-get 'is_share attachment) t)))
+    (list :author-name (alist-get 'author_name attachment)
+          :author-id (alist-get 'author_id attachment)
+          :channel-id (alist-get 'channel_id attachment)
+          :from-url (alist-get 'from_url attachment))))
+
+(defun slacko-render-message-text (text attachments)
+  "TEXT of a message, or that of its first of ATTACHMENTS when it has none.
+A message that only shares another carries no text of its own."
+  (or (slacko-render--non-empty text)
+      (when-let* ((attachment (car-safe attachments)))
+        (or (alist-get 'text attachment)
+            (alist-get 'fallback attachment)))))
+
 (defun slacko-render--insert-share-info (share-info host &optional level)
   "Insert shared message sub-heading from SHARE-INFO plist.
 HOST is used for building links.  LEVEL is the heading level of the
@@ -485,6 +521,8 @@ callers that fetch reactions after the message is on screen."
          ;; Process text through the full pipeline
          (text (slacko-render-resolve-user-mentions host raw-text))
          (text (slacko-render-resolve-channel-mentions host text))
+         ;; before org conversion, which reads <!subteam^S1|@team> as a link
+         (text (slacko-render-resolve-broadcasts text))
          (text (if text (slacko-mrkdwn-to-org text) ""))
          ;; Build display elements
          (stars (make-string level ?*))

@@ -235,23 +235,8 @@ Returns parsed JSON response or nil."
          ;; Convert permalink to slack://
          (slack-permalink (when (stringp permalink)
                            (replace-regexp-in-string "^https:" "slack:" permalink)))
-         ;; Handle attachments (shared messages)
-         (share-info (when (and attachments (listp attachments))
-                       (let ((first-attach (car attachments)))
-                         (when (and first-attach
-                                    (alist-get 'is_share first-attach))
-                           (list :author-name (alist-get 'author_name first-attach)
-                                 :author-id (alist-get 'author_id first-attach)
-                                 :channel-id (alist-get 'channel_id first-attach)
-                                 :from-url (alist-get 'from_url first-attach))))))
-         ;; Get text: prefer main text, fall back to attachment text
-         (content-text (if (and (stringp text) (not (string-empty-p text)))
-                           text
-                         (when (and attachments (listp attachments))
-                           (let ((first-attach (car attachments)))
-                             (when first-attach
-                               (or (alist-get 'text first-attach)
-                                   (alist-get 'fallback first-attach)))))))
+         (share-info (slacko-render-share-info attachments))
+         (content-text (slacko-render-message-text text attachments))
          ;; Files (pass raw alists - renderer handles them)
          (files (alist-get 'files match))
          ;; Reactions

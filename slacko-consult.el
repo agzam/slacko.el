@@ -130,18 +130,6 @@ outlives its request can tell that nobody wants it.")
        (concat "#" (or (slacko-render--non-empty name) id))))
    text t 'literal))
 
-(defun slacko-consult--broadcasts (text)
-  "Replace Slack's broadcast and group mentions in TEXT with plain names."
-  (replace-regexp-in-string
-   "<!\\([^|>]+\\)\\(?:|\\([^>]*\\)\\)?>"
-   (lambda (match)
-     (let ((keyword (match-string 1 match))
-           (label (match-string 2 match)))
-       (or (slacko-render--non-empty label)
-           ;; no regexp here: the match data still says what to replace
-           (concat "@" (substring keyword 0 (string-search "^" keyword))))))
-   text t 'literal))
-
 (defun slacko-consult--links (text)
   "Replace links in TEXT with their label, or the URL when unlabelled."
   (replace-regexp-in-string
@@ -161,7 +149,7 @@ request per name would put the network in front of every one of them."
     (let ((result text))
       (setq result (slacko-consult--user-mentions result host))
       (setq result (slacko-consult--channel-mentions result))
-      (setq result (slacko-consult--broadcasts result))
+      (setq result (slacko-render-resolve-broadcasts result))
       (setq result (slacko-consult--links result))
       (setq result (slacko-mrkdwn--decode-entities result))
       (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " result)))))

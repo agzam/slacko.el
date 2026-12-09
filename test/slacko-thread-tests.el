@@ -136,7 +136,29 @@
              '((bot_id . "B1") (ts . "1738226435.123456")) "team.slack.com" "C1" 2)
             :to-equal '(:author "Unknown" :author-id nil :text "" :ts "1738226435.123456"
                                 :permalink "slack://team.slack.com/archives/C1/p1738226435123456"
-                                :level 2 :files nil :reactions nil :host "team.slack.com")))
+                                :level 2 :files nil :reactions nil :host "team.slack.com"
+                                :share-info nil)))
+
+  (it "keeps the message a message shares"
+    (spy-on 'slacko-render-resolve-user :and-return-value "al")
+    (expect (plist-get (slacko-thread--normalize-message
+                        '((user . "U1") (ts . "1738226435.123456") (text . "look")
+                          (attachments ((is_share . t) (author_name . "bo") (author_id . "U2")
+                                        (channel_id . "C2") (text . "shared words")
+                                        (from_url . "https://team.slack.com/archives/C2/p1"))))
+                        "team.slack.com" "C1" 2)
+                       :share-info)
+            :to-equal '(:author-name "bo" :author-id "U2" :channel-id "C2"
+                        :from-url "https://team.slack.com/archives/C2/p1")))
+
+  (it "gives a message that only shares another the shared text"
+    (spy-on 'slacko-render-resolve-user :and-return-value "al")
+    (expect (plist-get (slacko-thread--normalize-message
+                        '((user . "U1") (ts . "1738226435.123456") (text . "")
+                          (attachments ((is_share . t) (text . "shared words"))))
+                        "team.slack.com" "C1" 2)
+                       :text)
+            :to-equal "shared words"))
 
   (it "turns any conversation message into a message the renderer takes"
     (spy-on 'slacko-render-resolve-user :and-call-fake (lambda (_host id) (downcase id)))
@@ -224,6 +246,26 @@
               (expect (buffer-string) :to-match "hi")
               (expect slacko-thread--id
                       :to-equal '("team.slack.com" "C456" "1738226435.123456"))))
+        (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+  (it "puts a reply's share one level under the reply"
+    (spy-on 'slacko-render-channel :and-return-value
+            '((id . "C456") (name . "general") (is_channel . t)))
+    (let ((buffer nil))
+      (unwind-protect
+          (progn
+            (slacko-thread--display
+             (list '((user . "U1") (ts . "1738226435.123456") (text . "hi"))
+                   '((user . "U2") (ts . "1738226436.000001") (text . "")
+                     (attachments ((is_share . t) (author_name . "bo") (author_id . "U3")
+                                   (channel_id . "C9") (text . "shared words")
+                                   (from_url . "https://team.slack.com/archives/C9/p1")))))
+             "team.slack.com" "C456"
+             "https://team.slack.com/archives/C456/p1738226435123456")
+            (setq buffer (car (spy-calls-args-for 'switch-to-buffer 0)))
+            (with-current-buffer buffer
+              (expect (buffer-string) :to-match "^\\*\\*\\* /Shared from ")
+              (expect (buffer-string) :to-match "^shared words$")))
         (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
   (it "falls back to the channel id when Slack will not name it"

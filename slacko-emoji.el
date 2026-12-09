@@ -206,24 +206,38 @@ When a shortcode is followed by a space and a number (reaction count),
 the count is rendered as superscript.
 Uses `slacko-render-host' for resolving workspace custom emojis."
   (when (hash-table-p emojify-emojis)
-    (save-excursion
-      (goto-char beg)
-      (while (re-search-forward "\\(:[a-z0-9_+-]+:\\)\\( \\([0-9]+\\)\\)?" end t)
-        (let* ((shortcode (match-string 1))
-               (mb (match-beginning 1))
-               (me (match-end 1))
-               (display (slacko-emoji--resolve shortcode slacko-render-host)))
-          (when (and display
-                     ;; don't double-overlay
-                     (not (seq-some (lambda (ov)
-                                      (eq (overlay-get ov 'category) 'slacko-emoji))
-                                    (overlays-at mb))))
-            (slacko-emoji--make-overlay mb me display shortcode)
+    ;; every shortcode resolves before the scan: a download lets reaction
+    ;; callbacks insert text, so the ends are markers, and the scan reads
+    ;; its match data with nothing run in between
+    (let* ((beg (copy-marker beg))
+           (end (copy-marker end))
+           ;; each :name: the scan can match lies between two colons
+           (displays (mapcar (lambda (shortcode)
+                               (cons shortcode
+                                     (slacko-emoji--resolve shortcode slacko-render-host)))
+                             (seq-uniq
+                              (seq-keep (lambda (part)
+                                          (when (string-match-p "\\`[a-z0-9_+-]+\\'" part)
+                                            (concat ":" part ":")))
+                                        (split-string (buffer-substring-no-properties beg end)
+                                                      ":"))))))
+      (save-excursion
+        (goto-char beg)
+        (while (re-search-forward "\\(:[a-z0-9_+-]+:\\)\\( \\([0-9]+\\)\\)?" end t)
+          (when-let* ((display (cdr (assoc (match-string 1) displays)))
+                      ;; don't double-overlay
+                      ((not (seq-some (lambda (ov)
+                                        (eq (overlay-get ov 'category) 'slacko-emoji))
+                                      (overlays-at (match-beginning 1))))))
+            (slacko-emoji--make-overlay (match-beginning 1) (match-end 1)
+                                        display (match-string 1))
             ;; superscript the count if present - overlay covers space+digits
             (when (match-beginning 2)
               (slacko-emoji--make-count-overlay
                (match-beginning 2) (match-end 2)
-               (match-string 3)))))))))
+               (match-string 3))))))
+      (set-marker beg nil)
+      (set-marker end nil))))
 
 (defun slacko-emoji--emojify-buffer ()
   "Place emoji overlays on the entire current buffer."
@@ -272,16 +286,42 @@ Only reveals emoji overlays, not count overlays."
 
 ;;; After-change hook for dynamic content
 
+(defvar-local slacko-emoji--pending nil
+  "Lines changed since the last scan, as pairs of markers.")
+
+(defvar-local slacko-emoji--timer nil
+  "The timer that scans `slacko-emoji--pending', or nil.")
+
 (defun slacko-emoji--after-change (beg end _len)
-  "Re-emojify the changed region from BEG to END."
-  ;; expand to line boundaries for safety
-  (let ((line-beg (save-excursion (goto-char beg) (line-beginning-position)))
-        (line-end (save-excursion (goto-char end) (line-end-position))))
-    ;; remove existing emoji overlays in the region first
-    (dolist (ov (overlays-in line-beg line-end))
-      (when (eq (overlay-get ov 'category) 'slacko-emoji)
-        (delete-overlay ov)))
-    (slacko-emoji--emojify-region line-beg line-end)))
+  "Queue the lines a change from BEG to END touched for an emoji scan.
+The scan runs from a timer: it can download an image, and text that
+reaction callbacks insert meanwhile would run no change hooks, nor
+would an error out of a change hook leave the buffer any."
+  (push (cons (save-excursion (goto-char beg) (copy-marker (line-beginning-position)))
+              (save-excursion (goto-char end) (copy-marker (line-end-position) t)))
+        slacko-emoji--pending)
+  (unless slacko-emoji--timer
+    (setq slacko-emoji--timer
+          (run-at-time 0 nil #'slacko-emoji--scan-pending (current-buffer)))))
+
+(defun slacko-emoji--scan-pending (buffer)
+  "Draw the emojis of the lines changed in BUFFER since the last scan."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let ((regions slacko-emoji--pending))
+        (setq slacko-emoji--pending nil
+              slacko-emoji--timer nil)
+        (dolist (region regions)
+          (condition-case err
+              (progn
+                ;; an edited shortcode is drawn afresh
+                (dolist (ov (overlays-in (car region) (cdr region)))
+                  (when (eq (overlay-get ov 'category) 'slacko-emoji)
+                    (delete-overlay ov)))
+                (slacko-emoji--emojify-region (car region) (cdr region)))
+            (error (message "slacko-emoji: %s" (error-message-string err))))
+          (set-marker (car region) nil)
+          (set-marker (cdr region) nil))))))
 
 ;;; Interactive commands
 
@@ -322,7 +362,14 @@ an emoji (org-appear style)."
         (add-hook 'after-change-functions #'slacko-emoji--after-change nil t))
     (slacko-emoji--remove-overlays)
     (remove-hook 'post-command-hook #'slacko-emoji--post-command t)
-    (remove-hook 'after-change-functions #'slacko-emoji--after-change t)))
+    (remove-hook 'after-change-functions #'slacko-emoji--after-change t)
+    (when slacko-emoji--timer
+      (cancel-timer slacko-emoji--timer))
+    (dolist (region slacko-emoji--pending)
+      (set-marker (car region) nil)
+      (set-marker (cdr region) nil))
+    (setq slacko-emoji--pending nil
+          slacko-emoji--timer nil)))
 
 ;;; Auto-enable in GUI
 

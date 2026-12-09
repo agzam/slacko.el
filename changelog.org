@@ -18,6 +18,10 @@ All notable changes to this project will be documented in this file.
 - Consult candidates upcased the name that replaced a user id, so ~<@U026NQLSBLH>~ read ~@ALICE~, and garbled a group mention without its handle, ~<!subteam^S1>~
 - A failed ~gpg~ run deleted the credentials file it was meant to update.  The file stays as it was
 - A workspace that refuses ~emoji.list~ was asked again each time a Slacko buffer turned emoji on.  It is asked once a session, whatever the answer
+- Search and thread buffers showed ~<!here>~, ~<!channel>~ and ~<!everyone>~ as Slack sent them, and turned a group mention with its handle, ~<!subteam^S1|@team>~, into a link to nowhere.  They read ~@here~, ~@channel~, ~@everyone~ and ~@team~, as in Consult
+- Threads left out the message a message shares, and showed nothing for a reply that only shares one.  A share shows under its message as in search results, with the shared text when the reply has none of its own, and an attachment Slack marks as no share no longer shows as one
+- A custom emoji downloading while reactions arrived left the reactions that landed meanwhile without emoji, could put a reaction count on the wrong text, and could stop with ~Invalid search bound (wrong side of point)~, taking every change hook of the buffer with it, org's and font-lock's among them.  Emoji are drawn once a change is over, outside the change hooks
+- ~slacko-creds.gpg~ took the mode the umask gave, so other users of the machine could read it.  It is encrypted, and now readable by its owner alone
 
 ** Changed
 - The tests run with the network, the browser and the Slack app's data out of reach, so no test, and no mutant mutante runs them on, can touch them.  A test that left a timer to close the browser's active tab on macOS no longer does

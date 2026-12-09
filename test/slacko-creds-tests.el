@@ -645,8 +645,9 @@ With JSON nil the directory has no such file."
 
 (describe "slacko-creds--save-to-gpg"
   (it "merges the new entries into the file and encrypts it for the key"
+    ;; not a .gpg name: writing one would make EPA ask for a recipient
     (let* ((dir (make-temp-file "slacko-creds-test-" t))
-           (slacko-creds-gpg-file (expand-file-name "creds.gpg" dir))
+           (slacko-creds-gpg-file (expand-file-name "creds.netrc" dir))
            plaintext command)
       (unwind-protect
           (progn
@@ -661,6 +662,7 @@ With JSON nil the directory has no such file."
                                             (with-temp-buffer
                                               (insert-file-contents (car (last args)))
                                               (buffer-string))))
+                      (write-region "encrypted" nil slacko-creds-gpg-file nil 'silent)
                       0))
             (slacko-creds--save-to-gpg '(("new.slack.com" "xoxc-new" "xoxd-new")))
             (expect plaintext
@@ -679,23 +681,47 @@ With JSON nil the directory has no such file."
         (delete-directory dir t))))
 
   (it "ends the file with one newline, however the old one ended"
-    (let (plaintext)
-      (spy-on 'slacko-creds--read-gpg-file :and-return-value
-              (concat "machine a.slack.com login token password old\n"
-                      "machine a.slack.com login cookie password oldc\n"))
-      (spy-on 'slacko-creds--gpg-key :and-return-value "KEY1")
-      (spy-on 'message)
-      (spy-on 'call-process :and-call-fake
-              (lambda (&rest args)
-                (setq plaintext (with-temp-buffer
-                                  (insert-file-contents (car (last args)))
-                                  (buffer-string)))
-                0))
-      (let ((slacko-creds-gpg-file (expand-file-name "no-such-dir/creds.gpg" temporary-file-directory)))
-        (slacko-creds--save-to-gpg '(("a.slack.com" "new" "newc"))))
-      (expect plaintext
-              :to-equal (concat "machine a.slack.com login token password new\n"
-                                "machine a.slack.com login cookie password newc\n"))))
+    (let* ((dir (make-temp-file "slacko-creds-test-" t))
+           (slacko-creds-gpg-file (expand-file-name "creds.netrc" dir))
+           plaintext)
+      (unwind-protect
+          (progn
+            (spy-on 'slacko-creds--read-gpg-file :and-return-value
+                    (concat "machine a.slack.com login token password old\n"
+                            "machine a.slack.com login cookie password oldc\n"))
+            (spy-on 'slacko-creds--gpg-key :and-return-value "KEY1")
+            (spy-on 'message)
+            (spy-on 'call-process :and-call-fake
+                    (lambda (&rest args)
+                      (setq plaintext (with-temp-buffer
+                                        (insert-file-contents (car (last args)))
+                                        (buffer-string)))
+                      (write-region "encrypted" nil slacko-creds-gpg-file nil 'silent)
+                      0))
+            (slacko-creds--save-to-gpg '(("a.slack.com" "new" "newc")))
+            (expect plaintext
+                    :to-equal (concat "machine a.slack.com login token password new\n"
+                                      "machine a.slack.com login cookie password newc\n")))
+        (delete-directory dir t))))
+
+  ;; gpg gives a file it creates the umask's mode, and keeps an old one's
+  (it "leaves the credentials file readable by its owner alone"
+    (let* ((dir (make-temp-file "slacko-creds-test-" t))
+           (slacko-creds-gpg-file (expand-file-name "creds.netrc" dir)))
+      (unwind-protect
+          (progn
+            (write-region "old" nil slacko-creds-gpg-file nil 'silent)
+            (set-file-modes slacko-creds-gpg-file #o644)
+            (spy-on 'slacko-creds--read-gpg-file)
+            (spy-on 'slacko-creds--gpg-key :and-return-value "KEY1")
+            (spy-on 'message)
+            (spy-on 'call-process :and-call-fake
+                    (lambda (&rest _)
+                      (write-region "encrypted" nil slacko-creds-gpg-file nil 'silent)
+                      0))
+            (slacko-creds--save-to-gpg '(("a.slack.com" "xoxc" "xoxd")))
+            (expect (file-modes slacko-creds-gpg-file) :to-equal #o600))
+        (delete-directory dir t))))
 
   (it "leaves the old credentials file in place when gpg fails"
     ;; not a .gpg name: writing one would make EPA ask for a recipient
@@ -704,12 +730,14 @@ With JSON nil the directory has no such file."
       (unwind-protect
           (progn
             (write-region "old" nil slacko-creds-gpg-file nil 'silent)
+            (set-file-modes slacko-creds-gpg-file #o644)
             (spy-on 'slacko-creds--read-gpg-file)
             (spy-on 'slacko-creds--gpg-key :and-return-value "KEY1")
             (spy-on 'call-process :and-return-value 2)
             (expect (slacko-creds--save-to-gpg '(("a.slack.com" "xoxc" "xoxd")))
                     :to-throw 'error)
-            (expect (file-exists-p slacko-creds-gpg-file) :to-be t))
+            (expect (file-exists-p slacko-creds-gpg-file) :to-be t)
+            (expect (file-modes slacko-creds-gpg-file) :to-equal #o644))
         (delete-directory dir t))))
 
   (it "signals when gpg fails, leaving no plaintext behind"

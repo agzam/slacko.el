@@ -46,7 +46,8 @@
                                          (gen/choose 1500000000 1800000000)))))
 (s/def :slack/text (slacko-specs--strings
                     "" "hi" "*b* `c` ~s~ <https://a.com|docs>" "* item\n** sub item"
-                    "```\na\n  #+end_src\n* x\n```" "one\n\ntwo &amp; &lt;three&gt;"))
+                    "```\na\n  #+end_src\n* x\n```" "one\n\ntwo &amp; &lt;three&gt;"
+                    "<!here> ask <!subteam^S0123|@infra>"))
 
 (s/def :slack.channel/id (slacko-specs--strings "C024BE7LR" "D0123ABCD" "G0ABCDEF"))
 (s/def :slack.channel/name (s/nilable (slacko-specs--strings "general" "" "mpdm-al--bo-1")))
@@ -114,11 +115,12 @@
 (s/def :slack.message/text :slack/text)
 (s/def :slack.message/files :slack/files)
 (s/def :slack.message/reactions :slack/reactions)
+(s/def :slack.message/attachments (s/coll-of :slack/attachment :kind listp :max-count 2))
 (s/def :slack/message
   (slacko-specs--alist-keys
    :req-un [:slack.message/ts]
    :opt-un [:slack.message/user :slack.message/text :slack.message/files
-            :slack.message/reactions]))
+            :slack.message/reactions :slack.message/attachments]))
 
 (s/def :slack/host (slacko-specs--strings "team.slack.com" "grid-acme.enterprise.slack.com"))
 
