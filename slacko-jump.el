@@ -403,7 +403,7 @@ Nothing here is searched for: the completion style filters what came."
                   (and (stringp id) (not (slacko-render-cached-user host id)))))
     (delete-dups)))
 
-(defun slacko-jump--fetch-preview (item callback)
+(defun slacko-jump--fetch-messages (item callback)
   "Ask Slack what ITEM shows, name the people in it, then call CALLBACK.
 CALLBACK receives the response: the whole of a thread, or the latest 30
 messages of a conversation."
@@ -443,31 +443,38 @@ messages of a conversation."
         (slacko-search-mode)))
     buffer))
 
+(defun slacko-jump--insert (label item &optional data)
+  "Insert LABEL as the title, then what ITEM shows, out of DATA.
+DATA is Slack's response; without it the response is on its way."
+  (let ((host (plist-get item :host))
+        (channel (plist-get item :channel))
+        (thread (plist-get item :ts)))
+    (insert (format "#+TITLE: %s\n\n" label))
+    (cond
+     ((null data) (insert "Loading…\n"))
+     ((not (eq (alist-get 'ok data) t))
+      (insert (format "Slack: %s\n" (or (alist-get 'error data) "no answer"))))
+     (t
+      (seq-do-indexed
+       (lambda (msg index)
+         (slacko-render-message
+          (slacko-thread--normalize-message
+           msg host channel (if (and thread (< 0 index)) 2 1))))
+       (let ((messages (alist-get 'messages data)))
+         (if thread messages (reverse messages))))))))
+
 (defun slacko-jump--render-preview (buffer item &optional data)
   "Render into BUFFER what ITEM shows, out of DATA, Slack's response.
 Without DATA the response is on its way.  Point goes to the end, where
 the latest message is.  No name is asked for here."
-  (let ((host (plist-get item :host))
-        (channel (plist-get item :channel))
-        (thread (plist-get item :ts))
-        (slacko-render-resolve-mentions nil)
+  (let ((slacko-render-resolve-mentions nil)
         (slacko-render-inline-images nil))
     (with-current-buffer buffer
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert (format "#+TITLE: %s\n\n" (slacko-jump--label host channel)))
-        (cond
-         ((null data) (insert "Loading…\n"))
-         ((not (eq (alist-get 'ok data) t))
-          (insert (format "Slack: %s\n" (or (alist-get 'error data) "no answer"))))
-         (t
-          (seq-do-indexed
-           (lambda (msg index)
-             (slacko-render-message
-              (slacko-thread--normalize-message
-               msg host channel (if (and thread (< 0 index)) 2 1))))
-           (let ((messages (alist-get 'messages data)))
-             (if thread messages (reverse messages)))))))
+        (slacko-jump--insert (slacko-jump--label (plist-get item :host)
+                                                 (plist-get item :channel))
+                             item data))
       (goto-char (point-max))
       (dolist (window (get-buffer-window-list buffer nil t))
         (with-selected-window window
@@ -500,7 +507,7 @@ kept for the rest of the session."
              (if-let* ((data (gethash item answers)))
                  (slacko-jump--render-preview buffer item data)
                (slacko-jump--render-preview buffer item)
-               (slacko-jump--fetch-preview
+               (slacko-jump--fetch-messages
                 item
                 (lambda (data)
                   (puthash item data answers)
@@ -519,13 +526,47 @@ kept for the rest of the session."
 
 ;;; Actions
 
+(defun slacko-jump--show-conversation (label item data)
+  "Show DATA, the latest messages of ITEM, in the buffer named after LABEL.
+It is a search buffer, so the link of a message opens its thread."
+  (let ((buffer (get-buffer-create (format "*Slack: %s*" label))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (slacko-jump--insert label item data))
+      ;; before the major mode, so `slacko-emoji-mode' knows whose
+      ;; custom emojis to fetch when it turns itself on
+      (setq slacko-render-host (plist-get item :host))
+      (unless (derived-mode-p 'slacko-search-mode)
+        (slacko-search-mode)))
+    (switch-to-buffer buffer)
+    ;; a window that showed the buffer before brings back its old point
+    (when-let* ((window (get-buffer-window buffer)))
+      (with-selected-window window
+        (goto-char (point-max))
+        (recenter -1)))))
+
+(defun slacko-jump--open-conversation (item)
+  "Show the latest messages of ITEM, a channel or DM, in a buffer of its own.
+They are asked of the host links go to, so a thread opened from there is
+fetched and replied to through a workspace, as one opened from the list."
+  (let ((label (slacko-jump--label (plist-get item :host) (plist-get item :channel)))
+        (conversation (list :host (slacko-jump--link-host item)
+                            :channel (plist-get item :channel))))
+    (message "Fetching %s..." label)
+    (slacko-jump--fetch-messages
+     conversation
+     (lambda (data)
+       (if (eq (alist-get 'ok data) t)
+           (slacko-jump--show-conversation label conversation data)
+         (message "Slack %s: %s" label (or (alist-get 'error data) "no answer")))))))
+
 (defun slacko-jump-open (candidate)
-  "Open CANDIDATE: a thread in Emacs, a channel or DM in the Slack app.
-Emacs shows threads, not whole conversations."
+  "Open CANDIDATE in Emacs: a thread, or a channel or DM's latest messages."
   (when-let* ((item (slacko-jump--item candidate)))
     (if (plist-get item :ts)
         (slacko-thread-capture (slacko-jump--url item))
-      (slacko--open-in-slack (slacko-jump--url item)))))
+      (slacko-jump--open-conversation item))))
 
 (defun slacko-jump-open-in-slack (candidate)
   "Open CANDIDATE in the Slack desktop app."
@@ -562,8 +603,8 @@ Emacs shows threads, not whole conversations."
 (defun slacko-jump ()
   "Jump to a Slack conversation viewed lately, or to a thread followed.
 Each org the Slack app shows is a group, newest first, and the row under
-point is previewed.  RET opens a thread in Emacs, and a channel or DM in
-the Slack app."
+point is previewed.  RET opens a thread, or the latest messages of a
+channel or DM, in Emacs."
   (interactive)
   (unless (require 'consult nil t)
     (user-error "`slacko-jump' needs Consult"))

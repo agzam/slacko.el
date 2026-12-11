@@ -18,7 +18,9 @@
 (require 'buttercup)
 (require 'cl-lib)
 (require 'json)
+(require 'test-check)
 (require 'slacko-jump)
+(require 'slacko-specs)
 
 (defvar embark-general-map)
 
@@ -385,14 +387,17 @@
               "https://acme.slack.com/archives/C1/p1000001")
       (expect 'slacko--open-in-slack :not :to-have-been-called)))
 
-  (it "opens a channel or DM in the Slack app"
+  (it "opens a channel or DM in Emacs"
     (slacko-jump-tests--with-caches
       (spy-on 'slacko-thread-capture)
       (spy-on 'slacko--open-in-slack)
+      (spy-on 'slacko-jump--open-conversation)
       (slacko-jump-open (slacko-jump--candidate
                          '(:org "Acme" :host "acme.slack.com" :channel "C1" :time 0.0)))
-      (expect 'slacko--open-in-slack :to-have-been-called-with
-              "https://acme.slack.com/archives/C1")
+      (expect (plist-get (car (spy-calls-args-for 'slacko-jump--open-conversation 0))
+                         :channel)
+              :to-equal "C1")
+      (expect 'slacko--open-in-slack :not :to-have-been-called)
       (expect 'slacko-thread-capture :not :to-have-been-called)))
 
   (it "opens a thread in the Slack app when asked to"
@@ -419,9 +424,11 @@
   (it "does nothing for a candidate with no item behind it"
     (spy-on 'slacko-thread-capture)
     (spy-on 'slacko--open-in-slack)
+    (spy-on 'slacko-jump--open-conversation)
     (slacko-jump-open "plain")
     (expect 'slacko-thread-capture :not :to-have-been-called)
-    (expect 'slacko--open-in-slack :not :to-have-been-called)))
+    (expect 'slacko--open-in-slack :not :to-have-been-called)
+    (expect 'slacko-jump--open-conversation :not :to-have-been-called)))
 
 (defun slacko-jump-tests--answer (answers)
   "Spy `slacko-creds-api-request-async' to answer from ANSWERS at once.
@@ -589,11 +596,11 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
                         ((bot_id . "B1") (text . "beep"))))
               :to-equal '("U2" "U3")))))
 
-(describe "slacko-jump--fetch-preview"
+(describe "slacko-jump--fetch-messages"
   (it "asks for the whole of a thread"
     (slacko-jump-tests--with-caches
       (spy-on 'slacko-creds-api-request-async)
-      (slacko-jump--fetch-preview '(:host "host" :channel "C1" :ts "1.5") #'ignore)
+      (slacko-jump--fetch-messages '(:host "host" :channel "C1" :ts "1.5") #'ignore)
       (expect (seq-take (spy-calls-args-for 'slacko-creds-api-request-async 0) 3)
               :to-equal '("host" "conversations.replies"
                           ((channel "C1") (ts "1.5") (limit "200"))))))
@@ -601,7 +608,7 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
   (it "asks for the latest messages of a conversation"
     (slacko-jump-tests--with-caches
       (spy-on 'slacko-creds-api-request-async)
-      (slacko-jump--fetch-preview '(:host "host" :channel "D1") #'ignore)
+      (slacko-jump--fetch-messages '(:host "host" :channel "D1") #'ignore)
       (expect (seq-take (spy-calls-args-for 'slacko-creds-api-request-async 0) 3)
               :to-equal '("host" "conversations.history"
                           ((channel "D1") (limit "30"))))))
@@ -616,7 +623,7 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
          (("users.info" "U2")
           . ((ok . t) (user . ((name . "bo") (profile . ((display_name . "Bo")))))))))
       (let ((answer nil))
-        (slacko-jump--fetch-preview '(:host "host" :channel "D1")
+        (slacko-jump--fetch-messages '(:host "host" :channel "D1")
                                     (lambda (data) (setq answer data)))
         (expect (alist-get 'ok answer) :to-be t)
         (expect (slacko-render-cached-user "host" "U1") :to-equal "Al")
@@ -627,7 +634,7 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
     (slacko-jump-tests--with-caches
       (slacko-jump-tests--answer nil)
       (let ((answer nil))
-        (slacko-jump--fetch-preview '(:host "host" :channel "D1")
+        (slacko-jump--fetch-messages '(:host "host" :channel "D1")
                                     (lambda (data) (setq answer data)))
         (expect answer :to-equal '((ok . :json-false) (error . "no answer"))))))
 
@@ -636,7 +643,7 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
       (spy-on 'slacko-creds-api-request-async :and-call-fake
               (lambda (&rest _) (error "No credentials for host")))
       (let ((answer nil))
-        (slacko-jump--fetch-preview '(:host "host" :channel "D1")
+        (slacko-jump--fetch-messages '(:host "host" :channel "D1")
                                     (lambda (data) (setq answer data)))
         (expect (alist-get 'ok answer) :to-be :json-false)
         (expect (alist-get 'error answer) :to-equal "No credentials for host")))))
@@ -774,7 +781,7 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
           original (get-buffer-create " *slacko-jump-test-original*")
           preview (get-buffer-create " *slacko-jump-test-preview*"))
     (spy-on 'slacko-jump--preview-buffer :and-return-value preview)
-    (spy-on 'slacko-jump--fetch-preview :and-call-fake
+    (spy-on 'slacko-jump--fetch-messages :and-call-fake
             (lambda (item callback) (push (cons item callback) fetches)))
     (switch-to-buffer original)
     (setq state (slacko-jump--state))
@@ -862,6 +869,182 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
         (let ((inhibit-read-only t)) (erase-buffer)))
       (funcall (cdr (car fetches)) '((ok . t) (messages . (((ts . "1.0") (text . "late"))))))
       (expect (with-current-buffer preview (buffer-string)) :to-equal ""))))
+
+(defconst slacko-jump-tests--channel
+  '(:org "Acme" :org-id "E1" :host "grid-acme.enterprise.slack.com" :channel "C1"
+    :time 0.0)
+  "A channel the list shows, viewed in an Enterprise Grid org.")
+
+(defmacro slacko-jump-tests--with-conversation (&rest body)
+  "Run BODY with #builds, a channel of the workspace acme.slack.com, cached.
+The window gets its buffer back, and the buffer of #builds is killed."
+  (declare (indent 0))
+  `(slacko-jump-tests--with-caches
+     (setq slacko-jump--workspaces
+           '((:host "acme.slack.com" :team "T1" :enterprise "E1" :org-wide nil)))
+     (slacko-render-cache-channel "grid-acme.enterprise.slack.com"
+                                  '((id . "C1") (name . "builds") (context_team_id . "T1")))
+     (let ((original (window-buffer (selected-window))))
+       (unwind-protect (progn ,@body)
+         (switch-to-buffer original)
+         (when-let* ((buffer (get-buffer "*Slack: #builds*")))
+           (kill-buffer buffer))))))
+
+(describe "slacko-jump--open-conversation"
+  (it "asks the workspace its links go to for the latest messages, and says so"
+    (slacko-jump-tests--with-conversation
+      (spy-on 'slacko-creds-api-request-async)
+      (spy-on 'message)
+      (slacko-jump--open-conversation slacko-jump-tests--channel)
+      (expect (seq-take (spy-calls-args-for 'slacko-creds-api-request-async 0) 3)
+              :to-equal '("acme.slack.com" "conversations.history"
+                          ((channel "C1") (limit "30"))))
+      (expect 'message :to-have-been-called-with "Fetching %s..." "#builds")))
+
+  (it "shows them in a search buffer of their own, oldest first, down to the latest"
+    (slacko-jump-tests--with-conversation
+      (slacko-jump-tests--answer
+       '(("conversations.history"
+          . ((ok . t)
+             (messages . (((user . "U1") (ts . "2.000001") (text . "newer")
+                           (user_profile . ((display_name . "Al"))))
+                          ((user . "U1") (ts . "1.000001") (text . "older"))))))))
+      (slacko-jump--open-conversation slacko-jump-tests--channel)
+      (let ((buffer (window-buffer (selected-window))))
+        (expect (buffer-name buffer) :to-equal "*Slack: #builds*")
+        (with-current-buffer buffer
+          (expect major-mode :to-be 'slacko-search-mode)
+          (expect slacko-render-host :to-equal "acme.slack.com")
+          (expect (buffer-string) :to-match "\\`#\\+TITLE: #builds\n")
+          (expect (buffer-string)
+                  :to-match "^\\* \\[\\[slack://acme\\.slack\\.com/team/U1\\]\\[Al\\]\\]")
+          (expect (< (string-match "older" (buffer-string))
+                     (string-match "newer" (buffer-string)))
+                  :to-be t))
+        (expect (window-point (selected-window))
+                :to-equal (with-current-buffer buffer (point-max))))))
+
+  (it "opens the thread of a message there in Emacs, through the same workspace"
+    (slacko-jump-tests--with-conversation
+      (slacko-jump-tests--answer
+       '(("conversations.history"
+          . ((ok . t)
+             (messages . (((user . "U1") (ts . "1.000001") (text . "a question")
+                           (user_profile . ((display_name . "Al"))))))))))
+      (spy-on 'slacko-thread-capture)
+      (spy-on 'slacko--open-in-slack)
+      (slacko-jump--open-conversation slacko-jump-tests--channel)
+      (with-current-buffer "*Slack: #builds*"
+        (goto-char (point-min))
+        (search-forward "/p1000001][")
+        (org-open-at-point))
+      (expect 'slacko-thread-capture :to-have-been-called-with
+              "https://acme.slack.com/archives/C1/p1000001")
+      (expect 'slacko--open-in-slack :not :to-have-been-called)))
+
+  (it "says what Slack refused, and opens nothing"
+    (slacko-jump-tests--with-conversation
+      (slacko-jump-tests--answer
+       '(("conversations.history" . ((ok . :json-false) (error . "not_in_channel")))))
+      (spy-on 'message)
+      (slacko-jump--open-conversation slacko-jump-tests--channel)
+      (expect 'message :to-have-been-called-with
+              "Slack %s: %s" "#builds" "not_in_channel")
+      (expect (get-buffer "*Slack: #builds*") :to-be nil)))
+
+  (it "says Slack gave no answer when a refusal names no error"
+    (slacko-jump-tests--with-conversation
+      (slacko-jump-tests--answer
+       '(("conversations.history" . ((ok . :json-false)))))
+      (spy-on 'message)
+      (slacko-jump--open-conversation slacko-jump-tests--channel)
+      (expect 'message :to-have-been-called-with
+              "Slack %s: %s" "#builds" "no answer")
+      (expect (get-buffer "*Slack: #builds*") :to-be nil))))
+
+(defun slacko-jump-tests--top-level-stamps ()
+  "The timestamps the top-level headings of this buffer link to, in order.
+A heading that links to no message of C1 gives `no-message'."
+  (org-element-map (org-element-parse-buffer) 'headline
+    (lambda (heading)
+      (when (= 1 (org-element-property :level heading))
+        (let ((title (org-element-property :raw-value heading)))
+          (if (string-match "/archives/C1/p\\([0-9]+\\)\\]" title)
+              (match-string 1 title)
+            'no-message))))))
+
+(describe "slacko-jump--show-conversation"
+  :var (original)
+  (before-each
+    (setq original (window-buffer (selected-window))))
+
+  (after-each
+    (switch-to-buffer original)
+    (when-let* ((buffer (get-buffer "*Slack: #c*")))
+      (kill-buffer buffer)))
+
+  (it "shows each message as a heading of its own, oldest first"
+    (slacko-jump-tests--with-caches
+      (spy-on 'slacko-creds-api-request)
+      (let ((slacko-render-inline-images nil))
+        (tc/checking "oldest first" (:num-tests 50 :max-size 15)
+            [messages (gen/list (s/gen :slack/message))]
+          (slacko-jump--show-conversation
+           "#c" '(:host "host" :channel "C1")
+           ;; newest first, as Slack sends them
+           `((ok . t)
+             (messages . ,(sort (copy-sequence messages)
+                                (lambda (a b)
+                                  (string< (alist-get 'ts b) (alist-get 'ts a)))))))
+          (with-current-buffer "*Slack: #c*"
+            (expect (slacko-jump-tests--top-level-stamps)
+                    :to-equal (sort (mapcar (lambda (msg)
+                                              (string-replace "." "" (alist-get 'ts msg)))
+                                            messages)
+                                    #'string<)))))))
+
+  (it "fills the buffer of a conversation shown before anew, the latest at the bottom"
+    (slacko-jump-tests--with-caches
+      (slacko-jump--show-conversation
+       "#c" '(:host "host" :channel "C1")
+       '((ok . t) (messages . (((ts . "1.000001") (text . "first"))))))
+      (let ((buffer (window-buffer (selected-window))))
+        ;; a window coming back to the buffer restores the point it had
+        (set-window-point (selected-window) 1)
+        (switch-to-buffer original)
+        (slacko-jump--show-conversation
+         "#c" '(:host "host" :channel "C1")
+         '((ok . t) (messages . (((ts . "2.000001") (text . "second"))))))
+        (expect (window-buffer (selected-window)) :to-be buffer)
+        (expect (with-current-buffer buffer (buffer-string)) :not :to-match "first")
+        (expect (with-current-buffer buffer (buffer-string)) :to-match "second")
+        (expect (window-point (selected-window))
+                :to-equal (with-current-buffer buffer (point-max))))))
+
+  (it "brings the latest message up to the bottom of the window"
+    (slacko-jump-tests--with-caches
+      (slacko-jump--show-conversation
+       "#c" '(:host "host" :channel "C1")
+       `((ok . t)
+         (messages . ,(mapcar (lambda (i)
+                                `((ts . ,(format "%d.000001" i))
+                                  (text . ,(format "message %d" i))))
+                              (number-sequence 40 1 -1)))))
+      ;; the lines are short, so each is the one screen line recenter counts
+      (let ((window (selected-window)))
+        (expect (with-current-buffer (window-buffer window)
+                  (count-lines (window-start window) (window-point window)))
+                :to-equal (1- (window-body-height window))))))
+
+  (it "shows images inline, which the preview leaves as links"
+    (slacko-jump-tests--with-caches
+      (spy-on 'slacko-render--insert-image :and-return-value t)
+      (slacko-jump--show-conversation
+       "#c" '(:host "host" :channel "C1")
+       '((ok . t) (messages . (((ts . "1.000001") (text . "look")
+                                (files . (((name . "a.png") (mimetype . "image/png")
+                                           (url_private . "u")))))))))
+      (expect 'slacko-render--insert-image :to-have-been-called))))
 
 (describe "slacko-jump--learn-workspaces"
   (it "asks every credentials host once, past the credentials renewal"
@@ -1022,5 +1205,6 @@ ANSWERS maps an endpoint, or an endpoint and an id, to the response."
 
 ;; Local Variables:
 ;; package-lint-main-file: "slacko.el"
+;; read-symbol-shorthands: (("s/" . "spec-") ("gen/" . "test-check-gen-") ("tc/" . "test-check-"))
 ;; End:
 ;;; slacko-jump-tests.el ends here
